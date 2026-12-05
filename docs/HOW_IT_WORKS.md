@@ -10,12 +10,20 @@ The one-sentence version: the page downloads daily prices, a rule says "buy" or 
 
 The left-hand bar is inputs: ticker, dates, which rule, the stop, and how big the account is. The main area is the result. Changing an input runs the script again from the top. That is why the backtest updates without a separate Run button for the built-in rules.
 
-There are two modes.
+There are two tabs.
+
+**One ticker** is the original page. It has two modes.
 
 - **Built-in rule.** No API key. The four Lab rules.
 - **Plain-English rule.** If there is no key, this tab tells you where to put one, and it can still load an example sentence that never calls Grok. If there is a key, Translate asks Grok for a checklist, you read the checklist in words, and only then do you press Run. After that run, Grok writes a short explanation. The page also says, in its own words, that the result is a historical backtest and not advice.
 
 The key is read from the environment variable `XAI_API_KEY` or from Streamlit's secrets under the same name. The code never writes the key into a file, and the error text shown on the page has any `xai-...` token scrubbed out.
+
+**Batch** is the other tab. You paste names, or you press "TW large caps" or "US large caps". Those lists are the large caps of December 2026. A company that used to be large and no longer is does not appear, so the study is kinder than the past really was. The caption on the tab says that. It is called survivorship bias.
+
+You tick one or more of the four Lab rules. If you have already checked a plain-English rule on the One ticker tab, you can tick that too. The dates and the account size are the ones in the sidebar. Each name is simulated as its own account, with the same engine the one-ticker tab uses. There is no second copy of the backtest. A name Yahoo does not know becomes a row that says why, and the run continues. More than 50 names is cut off, so one click cannot ask the free host to download the whole market.
+
+When it finishes you get a table you can sort, a line that says the rule beat buy-and-hold on N of M names, and a pooled row per rule. The pooled row puts every closed trade in one pile and recomputes the win rate, the average R, and the profit factor. A name with three losses counts three times, not once. It is not the growth rate of a single account that held all of them at once, so the pooled row has no CAGR. Two CSV buttons download the table and every trade.
 
 ## A trade, from signal to result
 
@@ -138,6 +146,12 @@ Open trades are left out of the win rate, the average R, and the profit factor.
 ### `backtester/charts.py`
 
 Plotly figures. Equity against buy-and-hold. The close, with the averages the rule used, and a marker at each fill (buy, and then signal, stop, time, or calendar). The rolling profit factor with a horizontal line at 1.15. The rolling win rate with the full-period win rate and a line 10 points below it.
+
+### `backtester/batch.py`
+
+The list runner. It splits the paste, turns `2330` into `2330.TW`, drops duplicates, and keeps the first 50. Then, for each name, it asks for the prices (the page passes the cached download) and calls `run_backtest` once per selected rule. The presets live here, with the date they were copied, so you can say where the list came from.
+
+`pooled_from_trades` is the stacked-trade math. The tests check that one win plus three losses is a 25% win rate, not 50%, and that a made-up missing ticker does not stop the next name.
 
 ### `tests/`
 

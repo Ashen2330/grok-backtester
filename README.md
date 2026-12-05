@@ -1,6 +1,6 @@
 # grok-backtester
 
-A small web app for testing a trading rule on daily history for Taiwan and US stocks. You pick one of four rules from the Paper Trading Lab, or you describe a rule in a sentence and Grok turns that sentence into a checklist the backtester can run. The page then shows whether the rule would have made money, in the Lab's own units, after the Lab's fees.
+A small web app for testing a trading rule on daily history for Taiwan and US stocks. You pick one of four rules from the Paper Trading Lab, or you describe a rule in a sentence and Grok turns that sentence into a checklist the backtester can run. The Batch tab runs those same rules across a list of names, which is how the Lab's large-cap studies are done. The page then shows whether the rule would have made money, in the Lab's own units, after the Lab's fees.
 
 The numbers are a historical backtest. They are not a prediction and not financial advice.
 
@@ -66,6 +66,16 @@ Without a key, the second tab explains how to add one, and it can still load an 
 
 The sentence names 2330. The run still uses the sidebar ticker. Grok cannot switch it. On this page that produced 27 trades on `0050.TW`, a 48.1% win rate, and −0.03 R per trade. Most of them exited on the 3-session time stop.
 
+## Batch
+
+The Batch tab takes a paste of tickers (commas, spaces, or new lines; `2330` still becomes `2330.TW`) or a one-click preset. The presets are today's large caps, so a name that fell out of the list is missing and the study is flattered. The page says that. That is survivorship bias.
+
+You can select any of the four built-in rules, and also the plain-English rule if one has already been checked on the One ticker tab. Dates and account size come from the sidebar. Each name is its own account. A bad name is a row with a message, not a crash. One run stops at 50 names.
+
+The table has one row per name and rule: trades, win rate, EV per trade in R, profit factor, both drawdowns, both CAGRs, whether that name beat buy-and-hold, and the early-warning flag. Under it, each rule has a pooled row (every closed trade stacked: count, win rate, EV, profit factor) and a line of the form "beat buy-and-hold on N of M tickers." The pooled row is not one combined account, so it has no CAGR. Both the summary and the full trade list download as CSV.
+
+![Batch tab, TW large-cap preset](docs/screenshots/batch-tw-large-caps.png)
+
 ## How it works
 
 ```mermaid
@@ -94,6 +104,7 @@ flowchart LR
 7. **costs.py** charges Taiwan commission and sell tax, or the US 0.08% online commission.
 8. **metrics.py** turns the trades into win rate, EV per trade in R, profit factor, drawdown, CAGR, and the early-warning flags.
 9. **charts.py** draws the equity curve, the price with entry and exit marks, and the two warning lines.
+10. **batch.py** calls that same engine once per name. It does not contain a second backtester. It stacks the trades into the pooled row and skips a name that Yahoo does not return.
 
 A plain-language walkthrough of every file, written for someone who does not write code, is in [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).
 
@@ -164,7 +175,7 @@ The model never chooses the ticker that gets downloaded, and the app never calls
 pytest
 ```
 
-The tests cover Wilder RSI, Wilder ATR, SMA, and IBS against hand-computed values; the Taiwan minimum commission, half-up rounding, the ETF tax, and the US 0.08% with no minimum; ticker cleanup; the engine's fills, the Taiwan close-stop, the US gap-stop, a round trip that loses only the fees, and a check that editing future bars does not change a finished trade; the four rules on small made-up series; the JSON checker; and the translate-then-backtest path with a mocked Grok response.
+The tests cover Wilder RSI, Wilder ATR, SMA, and IBS against hand-computed values; the Taiwan minimum commission, half-up rounding, the ETF tax, and the US 0.08% with no minimum; ticker cleanup; the engine's fills, the Taiwan close-stop, the US gap-stop, a round trip that loses only the fees, and a check that editing future bars does not change a finished trade; the four rules on small made-up series; the JSON checker; the translate-then-backtest path with a mocked Grok response; and the batch runner (a bad name does not stop the next name, the 50-name cap, and a pool that counts trades rather than tickers).
 
 ## Limitations
 

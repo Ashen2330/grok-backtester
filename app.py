@@ -1,13 +1,15 @@
 """grok-backtester, the page.
 
-Two paths share one engine:
+Three paths share one engine:
 
-* Built-in rule. Pick T-RSI2b, T-D7, T-IBS, or T-TOM, edit the Lab's
-  numbers in the sidebar, and the backtest runs. No API key.
-* Plain-English rule. Grok turns a sentence into a JSON spec, the checker
-  in ``rules_dsl`` accepts or rejects it, and you see the rule in words
-  before it runs. With no key, this tab explains how to add one and can
-  still run a built-in example that never calls the API.
+* One ticker, built-in rule. Pick T-RSI2b, T-D7, T-IBS, or T-TOM, edit the
+  Lab's numbers in the sidebar, and the backtest runs. No API key.
+* One ticker, plain English. Grok turns a sentence into a JSON spec, the
+  checker in ``rules_dsl`` accepts or rejects it, and you see the rule in
+  words before it runs. With no key, this path explains how to add one and
+  can still run a built-in example that never calls the API.
+* Batch. The same engine, once per name, for a pasted list or a large-cap
+  preset. A bad name is a row with a message.
 
 ``streamlit run app.py`` is the entry point Streamlit Community Cloud uses.
 """
@@ -21,6 +23,16 @@ from datetime import date, timedelta
 import pandas as pd
 import streamlit as st
 
+from backtester.batch import (
+    MAX_TICKERS,
+    PRESET_NOTE,
+    PRESET_TW_LARGE_CAPS,
+    PRESET_US_LARGE_CAPS,
+    parse_tickers,
+    run_batch,
+    summary_frame,
+    trades_frame,
+)
 from backtester.ai import (
     AIError,
     explain_results,
@@ -85,10 +97,14 @@ def main() -> None:
     is_etf = _etf_choice(symbol, market)
     sizing = _sizing_controls()
 
-    if strategy is not None:
-        _run_and_show(symbol, market, is_etf, start, end, sizing, strategy, _warmup_for(strategy))
-    else:
-        _plain_english(symbol, market, is_etf, start, end, sizing)
+    tab_one, tab_batch = st.tabs(["One ticker", "Batch"])
+    with tab_one:
+        if strategy is not None:
+            _run_and_show(symbol, market, is_etf, start, end, sizing, strategy, _warmup_for(strategy))
+        else:
+            _plain_english(symbol, market, is_etf, start, end, sizing)
+    with tab_batch:
+        _batch_panel(start, end, sizing)
 
     st.divider()
     st.caption(
@@ -105,7 +121,7 @@ def _run_and_show(symbol, market, is_etf, start, end, sizing, strategy: Strategy
             bars = load_bars(symbol, download_start.strftime("%Y-%m-%d"), pd.Timestamp(end).strftime("%Y-%m-%d"))
     except DataError as exc:
         st.error(str(exc))
-        st.stop()
+        return None
     st.caption(
         f"Test window {pd.Timestamp(start).date()} to {pd.Timestamp(end).date()}. "
         f"{len(bars)} daily bars loaded, including earlier days so the long averages exist "
@@ -124,7 +140,7 @@ def _run_and_show(symbol, market, is_etf, start, end, sizing, strategy: Strategy
         )
     except EngineError as exc:
         st.error(str(exc))
-        st.stop()
+        return None
     summary = summarize(result)
     _render_results(result, summary)
     return summary
@@ -601,6 +617,143 @@ def _warmup_for(strategy: Strategy) -> int:
     return warmup_calendar_days(max(periods) if periods else 200)
 
 
+def _batch_panel(start, end, sizing: Sizing) -> None:
+    """Many names, same rules, same account settings as the sidebar.
+
+    Each name is its own account. The pooled row stacks the trades. It does
+    not add the cash together into one portfolio.
+    """
+    st.subheader("Batch")
+    st.caption(
+        "Paste names separated by commas, spaces, or new lines. A bare number such as "
+        "2330 is read as 2330.TW. Dates, account size, and the fee schedule come from the "
+        "sidebar. Each selected rule runs at the Lab defaults. The one-ticker tax override "
+        "does not apply here: a Taiwan code starting with 00 pays the ETF tax, and every "
+        "other Taiwan code pays the stock tax."
+    )
+    st.caption(PRESET_NOTE)
+    if "batch_text" not in st.session_state:
+        st.session_state.batch_text = ""
+    preset_tw, preset_us = st.columns(2)
+    if preset_tw.button("TW large caps", width="stretch"):
+        st.session_state.batch_text = " ".join(PRESET_TW_LARGE_CAPS)
+    if preset_us.button("US large caps", width="stretch"):
+        st.session_state.batch_text = " ".join(PRESET_US_LARGE_CAPS)
+    st.text_area(
+        "Tickers",
+        key="batch_text",
+        height=110,
+        placeholder="2330 2454 0050\nor SPY, QQQ, AAPL",
+    )
+    chosen = st.multiselect(
+        "Rules",
+        ["T-RSI2b", "T-D7", "T-IBS", "T-TOM"],
+        default=["T-RSI2b", "T-D7", "T-IBS"],
+        help="Lab defaults: RSI(2) below 5, Double Seven, filtered IBS, turn of the month.",
+    )
+    spec = st.session_state.get("parsed_spec")
+    spec_ready = bool(spec) and st.session_state.get("parsed_for_text") == st.session_state.get("rule_text")
+    use_custom = st.checkbox(
+        "Also run the checked plain-English rule"
+        if spec_ready
+        else "Also run the checked plain-English rule (translate or load one on the One ticker tab first)",
+        value=False,
+        disabled=not spec_ready,
+    )
+    run = st.button("Run batch", type="primary")
+    if run:
+        symbols, rejected = parse_tickers(st.session_state.batch_text)
+        strategies = _batch_strategies(chosen, spec if use_custom and spec_ready else None)
+        if not symbols and not rejected:
+            st.warning("Paste at least one ticker, or use a preset.")
+        elif not strategies:
+            st.warning("Pick at least one rule.")
+        else:
+            progress = st.progress(0, text="Starting…")
+
+            def _tick(done, total, label):
+                progress.progress(min(done / total, 1.0) if total else 1.0, text=f"{label} · {done} of {total}")
+
+            report = run_batch(
+                symbols,
+                strategies,
+                load_bars=load_bars,
+                sizing=sizing,
+                trade_start=start,
+                trade_end=end,
+                rejected=rejected,
+                on_progress=_tick,
+            )
+            progress.progress(1.0, text="Done")
+            st.session_state.batch_report = report
+    report = st.session_state.get("batch_report")
+    if report is None:
+        return
+    if report.warning:
+        st.warning(report.warning)
+    st.caption(
+        f"At most {MAX_TICKERS} names per run. Each name is its own account of "
+        f"{sizing.starting_capital:,.0f}. The pooled row stacks every closed trade. "
+        "It is not the growth of one combined account, so it has no CAGR."
+    )
+    for pooled in report.pooled:
+        st.write(pooled.beat_line)
+    frame = summary_frame(report)
+    if frame.empty:
+        st.info("Nothing to show yet.")
+        return
+    st.dataframe(
+        frame,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "row": st.column_config.TextColumn("Row"),
+            "ticker": st.column_config.TextColumn("Ticker"),
+            "strategy": st.column_config.TextColumn("Rule"),
+            "trades": st.column_config.NumberColumn("Trades"),
+            "win_rate": st.column_config.NumberColumn("Win rate", format="percent"),
+            "ev_r": st.column_config.NumberColumn("EV / trade (R)", format="%+.3f"),
+            "profit_factor": st.column_config.NumberColumn("Profit factor", format="%.2f"),
+            "max_dd_r": st.column_config.NumberColumn("Max DD (R)", format="%.2f"),
+            "max_dd_pct": st.column_config.NumberColumn("Max DD", format="percent"),
+            "cagr": st.column_config.NumberColumn("CAGR", format="percent"),
+            "buy_hold_cagr": st.column_config.NumberColumn("Buy & hold CAGR", format="percent"),
+            "beats_buy_hold": st.column_config.TextColumn("Beats buy & hold"),
+            "early_warning": st.column_config.TextColumn("Early warning"),
+            "error": st.column_config.TextColumn("Error"),
+        },
+    )
+    st.caption(
+        "Click a column heading to sort. In the CSV, a win rate of 0.567 means 56.7%. "
+        "The table shows that as a percent."
+    )
+    summary_csv = frame.to_csv(index=False).encode("utf-8")
+    trades = trades_frame(report)
+    left, right = st.columns(2)
+    left.download_button("Download summary (CSV)", data=summary_csv, file_name="batch_summary.csv", mime="text/csv")
+    right.download_button(
+        "Download all trades (CSV)",
+        data=trades.to_csv(index=False).encode("utf-8") if not trades.empty else b"",
+        file_name="batch_trades.csv",
+        mime="text/csv",
+        disabled=trades.empty,
+    )
+
+
+def _batch_strategies(chosen: list[str], spec: dict | None) -> list[Strategy]:
+    """Fresh Lab-default rules. One instance is reused across names; prepare() rewrites its own columns."""
+    built = {
+        "T-RSI2b": RSI2b,
+        "T-D7": DoubleSeven,
+        "T-IBS": FilteredIBS,
+        "T-TOM": TurnOfMonth,
+    }
+    strategies: list[Strategy] = [built[name]() for name in chosen if name in built]
+    if spec is not None:
+        strategies.append(RuleStrategy(spec))
+    return strategies
+
+
 def _header() -> None:
     st.markdown(
         """
@@ -615,7 +768,8 @@ def _header() -> None:
     )
     st.caption(
         "A trading rule, tested on history. Grok can turn a sentence into a rule and explain the result. "
-        "The numbers are a historical backtest, not a prediction and not financial advice."
+        "The numbers are a historical backtest, not a prediction and not financial advice. "
+        "The Batch tab runs the same rules across a list of names."
     )
 
 
