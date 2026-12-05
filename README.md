@@ -1,14 +1,29 @@
 # grok-backtester
 
-A small web app for testing a trading rule on daily history for Taiwan and US stocks. You pick one of four rules from the Paper Trading Lab, or you describe a rule in a sentence and Grok turns that sentence into a checklist the backtester can run. The Batch tab runs those same rules across a list of names, which is how the Lab's large-cap studies are done. The page then shows whether the rule would have made money, in the Lab's own units, after the Lab's fees.
+Type a trading rule in plain English, and this app turns it into a checked rule, runs it on 10 years of Taiwan or US daily prices, and shows whether it beat buy-and-hold.
 
-The numbers are a historical backtest. They are not a prediction and not financial advice.
+[![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://grok-backtester.streamlit.app/)
 
-**Live demo:** [https://grok-backtester.streamlit.app](https://grok-backtester.streamlit.app) — placeholder until the app is deployed. See [Deploy](#deploy-on-streamlit-community-cloud).
+**Live demo:** [https://grok-backtester.streamlit.app/](https://grok-backtester.streamlit.app/)
 
-![T-RSI2b on 0050.TW, 2016-12-07 to 2026-12-05](docs/screenshots/builtin-rsi2b-0050.png)
+![Batch backtest of three rules on 20 Taiwan large caps](docs/screenshots/batch-tw-large-caps.png)
 
-## Quick start
+## What it does
+
+- Tests a trading rule on 10 years of daily Taiwan and US stock bars, with realistic fees and Taiwan sell tax.
+- Reports results in R-multiples (profit or loss measured in units of the initial stop distance), next to buy-and-hold.
+- Has a Batch tab that runs the rules across a list of tickers, with one pooled row per rule.
+- Raises an early-warning flag when a rule's recent trades look worse than its full history.
+
+## Where Grok fits
+
+Grok (`grok-4.7`, through the xAI Responses API with a JSON schema) turns a plain-English rule into a declarative spec. The app validates that spec against a short list of allowed indicators and comparisons, and it never runs model output as code (no `eval` or `exec`). A second Grok call explains the finished results in ordinary language, using only the numbers it was given.
+
+## Try it
+
+The demo works without a key: the four built-in rules and the Batch tab run on public data. The plain-English Grok builder is enabled on the live demo; to run it locally, add your own `XAI_API_KEY`.
+
+## Run it locally
 
 You need Python 3.11 or newer.
 
@@ -22,7 +37,7 @@ streamlit run app.py
 
 Open the page, leave the ticker on `0050.TW`, and the strict RSI(2) rule runs on about ten years of daily bars. A bare number such as `2330` is read as `2330.TW`. US symbols such as `SPY` are unchanged.
 
-Built-in rules do not need an API key. To let Grok translate a sentence, copy the example secrets file and paste a key from [console.x.ai](https://console.x.ai/):
+The built-in rules and the Batch tab do not need an API key. To let Grok translate a sentence on your own copy, copy the example secrets file and paste a key from [console.x.ai](https://console.x.ai/):
 
 ```bash
 cp .streamlit/secrets.toml.example .streamlit/secrets.toml
@@ -34,7 +49,15 @@ XAI_API_KEY = "xai-your-key"
 
 You can also set the environment variable `XAI_API_KEY`. The real secrets file is gitignored.
 
+## Part of
+
+This repo is part of the [grok-bot-team](https://github.com/Ashen2330/grok-bot-team) setup, the team of bots that built and runs it.
+
+The numbers are a historical backtest. They are not a prediction and not financial advice.
+
 ## What a run is showing
+
+![T-RSI2b on 0050.TW, 2016-12-07 to 2026-12-05](docs/screenshots/builtin-rsi2b-0050.png)
 
 The screenshot above is T-RSI2b on `0050.TW` with the Lab's default numbers, the whole account invested whenever the rule is in a trade, from 7 December 2016 through 5 December 2026.
 
@@ -60,7 +83,7 @@ The early-warning panel is the Lab's 5 December 2026 rule for mean-reversion tra
 
 ## Describe a rule
 
-Without a key, the second tab explains how to add one, and it can still load an example that never calls the API. The example is the sentence from the brief. The checker turns it into the bullets below, and the engine runs those bullets. It does not run code from the model.
+On a copy without a key, the second tab explains how to add one, and it can still load an example that never calls the API. The example is the sentence from the brief. The checker turns it into the bullets below, and the engine runs those bullets. It does not run code from the model.
 
 ![Example rule, checked and explained, with no API key](docs/screenshots/plain-english-example.png)
 
@@ -199,7 +222,7 @@ XAI_API_KEY = "xai-your-key-here"
 XAI_MODEL = "grok-4.7"
 ```
 
-5. Deploy. The built-in rules work before the secret is saved. The plain-English tab shows where to put the key until it is there. Do not put the key in the repo. `.streamlit/secrets.toml` is gitignored. Only `.streamlit/secrets.toml.example` is committed, and its value is the placeholder `xai-REPLACE_ME`.
+5. Deploy. The live demo at [grok-backtester.streamlit.app](https://grok-backtester.streamlit.app/) was set up this way, with the key saved in the app's secrets. The built-in rules work before the secret is saved. The plain-English tab shows where to put the key until it is there. Do not put the key in the repo. `.streamlit/secrets.toml` is gitignored. Only `.streamlit/secrets.toml.example` is committed, and its value is the placeholder `xai-REPLACE_ME`.
 
 ## License
 
