@@ -1,0 +1,21 @@
+# Secrets. The example file is committed; the real one is not.
+.streamlit/secrets.toml
+.env
+.env.*
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+.ipynb_checkpoints/
+
+# Local data and editors
+data_cache/
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,688 @@
+"""grok-backtester, the page.
+
+Two paths share one engine:
+
+* Built-in rule. Pick T-RSI2b, T-D7, T-IBS, or T-TOM, edit the Lab's
+  numbers in the sidebar, and the backtest runs. No API key.
+* Plain-English rule. Grok turns a sentence into a JSON spec, the checker
+  in ``rules_dsl`` accepts or rejects it, and you see the rule in words
+  before it runs. With no key, this tab explains how to add one and can
+  still run a built-in example that never calls the API.
+
+``streamlit run app.py`` is the entry point Streamlit Community Cloud uses.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+from datetime import date, timedelta
+
+import pandas as pd
+import streamlit as st
+
+from backtester.ai import (
+    AIError,
+    explain_results,
+    get_api_key,
+    get_model,
+    translate_rule,
+)
+from backtester.charts import equity_figure, price_figure, profit_factor_figure, win_rate_figure
+from backtester.costs import describe_costs
+from backtester.data import (
+    DataError,
+    detect_market,
+    fetch_daily_bars,
+    is_tw_etf,
+    normalize_ticker,
+    warmup_calendar_days,
+)
+from backtester.engine import EngineError, Sizing, Strategy, run_backtest
+from backtester.metrics import Summary, summarize, trades_table
+from backtester.rules_dsl import EXAMPLE_SPEC, EXAMPLE_TEXT, explain_rule, longest_period
+from backtester.strategies import DoubleSeven, FilteredIBS, RSI2b, RuleStrategy, TurnOfMonth
+
+
+st.set_page_config(
+    page_title="grok-backtester",
+    page_icon="📈",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+
+@st.cache_data(ttl=60 * 60 * 12, show_spinner=False)
+def load_bars(ticker: str, start_iso: str, end_iso: str) -> pd.DataFrame:
+    """Cached download. The cache key is the ticker and the dates, nothing else.
+
+    Twelve hours is long enough that a classroom demo does not hammer Yahoo,
+    and short enough that a bad day of data does not stick around forever.
+    """
+    return fetch_daily_bars(ticker, start_iso, end_iso)
+
+
+def main() -> None:
+    _css()
+    _header()
+    try:
+        symbol = normalize_ticker(st.sidebar.text_input("Ticker", value="0050.TW"))
+    except DataError as exc:
+        st.sidebar.error(str(exc))
+        st.stop()
+    market = detect_market(symbol)
+    st.sidebar.caption(f"Using {symbol} · {'Taiwan' if market == 'TW' else 'United States'}")
+
+    today = date.today()
+    start = st.sidebar.date_input("Start", value=today - timedelta(days=365 * 10))
+    end = st.sidebar.date_input("End", value=today)
+    if start >= end:
+        st.sidebar.error("The start date has to be before the end date.")
+        st.stop()
+
+    mode = st.sidebar.radio("What to test", ["Built-in rule", "Plain-English rule"])
+    strategy = _builtin_controls(market) if mode == "Built-in rule" else None
+    is_etf = _etf_choice(symbol, market)
+    sizing = _sizing_controls()
+
+    if strategy is not None:
+        _run_and_show(symbol, market, is_etf, start, end, sizing, strategy, _warmup_for(strategy))
+    else:
+        _plain_english(symbol, market, is_etf, start, end, sizing)
+
+    st.divider()
+    st.caption(
+        "grok-backtester · MIT License · Copyright 2026 Ashen2330 · "
+        "Built with Grok · Historical backtest, not financial advice · Prices from Yahoo Finance"
+    )
+
+
+def _run_and_show(symbol, market, is_etf, start, end, sizing, strategy: Strategy, warmup_days: int) -> None:
+    """Download, simulate, and draw. Shared by the built-in rules and a checked JSON rule."""
+    download_start = pd.Timestamp(start) - pd.Timedelta(days=warmup_days)
+    try:
+        with st.spinner(f"Downloading {symbol}…"):
+            bars = load_bars(symbol, download_start.strftime("%Y-%m-%d"), pd.Timestamp(end).strftime("%Y-%m-%d"))
+    except DataError as exc:
+        st.error(str(exc))
+        st.stop()
+    st.caption(
+        f"Test window {pd.Timestamp(start).date()} to {pd.Timestamp(end).date()}. "
+        f"{len(bars)} daily bars loaded, including earlier days so the long averages exist "
+        "on the first day of the window. Those earlier days are not part of the score. "
+        "Prices are split- and dividend-adjusted by Yahoo."
+    )
+    try:
+        result = run_backtest(
+            bars,
+            strategy,
+            market=market,
+            is_etf=is_etf,
+            sizing=sizing,
+            trade_start=start,
+            ticker=symbol,
+        )
+    except EngineError as exc:
+        st.error(str(exc))
+        st.stop()
+    summary = summarize(result)
+    _render_results(result, summary)
+    return summary
+
+
+def _render_results(result, summary: Summary) -> None:
+    st.subheader(result.ticker)
+    st.write(summary.plain)
+    with st.expander("The rule, in one paragraph"):
+        st.write(result.rule_text)
+        st.write(result.fill_note)
+
+    _metric_row(summary)
+    _second_metric_row(summary, result)
+
+    left, right = st.columns(2)
+    left.plotly_chart(equity_figure(result), width="stretch")
+    right.plotly_chart(price_figure(result), width="stretch")
+    st.caption(
+        "The last point of each line is what you would receive if you sold that close, after fees. "
+        "Buy and hold pays the same commission schedule once, on the way in and on the way out."
+    )
+
+    _early_warning(summary)
+    _trades(result, summary)
+
+
+def _metric_row(summary: Summary) -> None:
+    cols = st.columns(4)
+    cols[0].metric("Closed trades", f"{summary.trades}")
+    cols[1].metric("Win rate", _pct(summary.win_rate), help="Closed trades with a profit after costs.")
+    cols[2].metric(
+        "EV / trade",
+        _r(summary.ev_r),
+        help="Average net R after costs. R is the distance from the entry to the initial stop.",
+    )
+    cols[3].metric(
+        "Profit factor",
+        _pf(summary.profit_factor),
+        help="Winning net R divided by the absolute value of the other trades' net R. The review line is 1.15.",
+    )
+
+
+def _second_metric_row(summary: Summary, result) -> None:
+    cols = st.columns(4)
+    cols[0].metric("Max drawdown (R)", _r(summary.max_dd_r, signed=True))
+    cols[1].metric("Max drawdown", _pct(summary.max_dd_pct))
+    cols[2].metric("CAGR", _pct(summary.cagr), help="Compound growth of the account over the test window.")
+    cols[3].metric(
+        "Buy & hold CAGR",
+        _pct(summary.buy_hold_cagr),
+        help=f"Buying {result.ticker} on the first day of the window and selling on the last.",
+    )
+
+
+def _early_warning(summary: Summary) -> None:
+    warning = summary.warning
+    st.subheader("Early warning")
+    st.caption(
+        "From the Lab-wide rule of 2026-12-05, for mean-reversion rules. "
+        "A flag means review, not an automatic stop. "
+        "Profit factor uses the last 25 closed trades. "
+        "Win-rate drift compares that same window with the win rate of this whole run "
+        "(the Lab compares live trades with an earlier backtest; this screen only has the one run)."
+    )
+    if not warning.ready:
+        st.info(
+            f"The flags turn on at {warning.window} closed trades. This run has {warning.trades}. "
+            "Until then the lines at 1.15 and at 10 points below the full-period win rate are not drawn, "
+            "because a shorter window would flicker."
+        )
+        return
+    notes = []
+    if warning.pf_flag:
+        notes.append(
+            f"Profit factor of the last {warning.window} trades is {_pf(warning.pf_value)}, below the 1.15 line."
+        )
+    if warning.win_flag:
+        notes.append(
+            f"Win rate of the last {warning.window} trades is {_pct(warning.win_recent)}, "
+            f"more than 10 points below the full-period win rate of {_pct(warning.win_full)}."
+        )
+    if warning.hold_flag:
+        notes.append(
+            f"Average hold of the last {warning.window} trades is {warning.hold_recent:.1f} sessions, "
+            f"more than 50% longer than the full-period average of {warning.hold_full:.1f}."
+        )
+    if notes:
+        st.error("Review — a flag is on.\n\n" + "\n\n".join(notes))
+    else:
+        st.success(
+            f"No flag on the last {warning.window} trades. "
+            f"Profit factor {_pf(warning.pf_value)}, "
+            f"win rate {_pct(warning.win_recent)} against {_pct(warning.win_full)} for the whole run."
+        )
+    left, right = st.columns(2)
+    pf_fig = profit_factor_figure(summary)
+    wr_fig = win_rate_figure(summary)
+    if pf_fig is not None:
+        left.plotly_chart(pf_fig, width="stretch")
+    if wr_fig is not None:
+        right.plotly_chart(wr_fig, width="stretch")
+
+
+def _trades(result, summary: Summary) -> None:
+    st.subheader("Trades")
+    if result.unfilled:
+        st.caption(
+            f"{result.unfilled} signal(s) did not fill. A limit that the next session never trades "
+            "is cancelled. The app does not chase it."
+        )
+    if result.skipped:
+        st.caption(
+            f"{result.skipped} signal(s) were skipped because one share did not fit in the account, "
+            "or the stop distance was not usable."
+        )
+    if summary.minimum_commission_trades:
+        st.caption(
+            f"The NT$20 minimum commission bound on {summary.minimum_commission_trades} closed trade(s). "
+            "It shows up on small positions. Whole-account sizing on a large balance usually clears it."
+        )
+    open_trades = [trade for trade in result.trades if not trade.closed]
+    if open_trades:
+        st.caption(
+            "One trade was still open on the last bar. It is marked to that close, after the sell fee, "
+            "so the equity curve is realizable. It is not counted in win rate, EV, or profit factor."
+        )
+    table = trades_table(result.trades)
+    st.dataframe(table, width="stretch", hide_index=True)
+    st.download_button(
+        "Download trades (CSV)",
+        data=table.to_csv(index=False).encode("utf-8"),
+        file_name=f"{result.ticker}_trades.csv",
+        mime="text/csv",
+    )
+
+
+def _plain_english(symbol, market, is_etf, start, end, sizing) -> None:
+    """The AI tab. The example path never calls the API. Translation does, and only with a key."""
+    api_key = get_api_key()
+    st.subheader("Describe a rule")
+    if api_key:
+        st.caption(
+            "Grok turns the sentence into a JSON spec. The checker accepts it or sends it back. "
+            "You will see the rule in words before it runs. Nothing the model writes is executed as code."
+        )
+    else:
+        st.info(
+            "Add an xAI key to turn a sentence into a rule. Built-in rules on the other tab already work without one.\n\n"
+            "Locally: set the environment variable `XAI_API_KEY`, or copy "
+            "`.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and paste the key.\n\n"
+            "On Streamlit Community Cloud: open the app's Settings → Secrets and add a line "
+            '`XAI_API_KEY = "xai-..."` (and optionally `XAI_MODEL = "grok-4.7"`).'
+        )
+    if "xai_model" not in st.session_state:
+        st.session_state.xai_model = get_model()
+    model = st.text_input(
+        "Model",
+        key="xai_model",
+        help="xAI's docs recommended grok-4.7 for text when this app was written. The id is yours to change.",
+    )
+    if "rule_text" not in st.session_state:
+        st.session_state.rule_text = ""
+
+    clicked_example = st.button("Load an example rule (no API call)")
+    clicked_translate = st.button("Translate with Grok", disabled=not api_key, type="primary")
+    if clicked_example:
+        st.session_state.rule_text = EXAMPLE_TEXT
+        st.session_state.parsed_spec = EXAMPLE_SPEC
+        st.session_state.parsed_for_text = EXAMPLE_TEXT
+        st.session_state.custom_ready = False
+        st.session_state.explanation = None
+        st.session_state.explained_for = None
+
+    st.text_area(
+        "Rule",
+        key="rule_text",
+        height=110,
+        placeholder="Buy 2330 when it closes below the lower Bollinger band while above its 200-day average, sell after 3 days or a 5% stop.",
+    )
+
+    if clicked_translate:
+        with st.spinner("Asking Grok for a rule spec…"):
+            try:
+                spec = translate_rule(st.session_state.rule_text, model=model.strip() or get_model(), api_key=api_key)
+            except AIError as exc:
+                st.error(str(exc))
+                spec = None
+        if spec is not None:
+            st.session_state.parsed_spec = spec
+            st.session_state.parsed_for_text = st.session_state.rule_text
+            st.session_state.custom_ready = False
+            st.session_state.explanation = None
+            st.session_state.explained_for = None
+
+    spec = st.session_state.get("parsed_spec")
+    if spec is None or st.session_state.get("parsed_for_text") != st.session_state.get("rule_text"):
+        st.caption("Translate a sentence, or load the example. The backtest does not start until you run the checked rule.")
+        return
+
+    st.markdown("**What will actually run**")
+    _show_rule(explain_rule(spec))
+    if spec.get("summary"):
+        st.caption("Grok's restatement")
+        st.text(spec["summary"])
+    mentioned = spec.get("mentioned_ticker") or ""
+    if mentioned and mentioned != symbol:
+        st.warning(
+            f"The sentence mentions {mentioned}. This run uses the sidebar ticker {symbol}. "
+            "Change the sidebar if you want the other symbol. The model cannot switch it."
+        )
+    with st.expander("JSON the engine will run"):
+        st.json(spec)
+        st.caption("This is data. The checker rejected anything that is not on the indicator list.")
+
+    if st.button("Run this rule", type="primary"):
+        st.session_state.custom_ready = True
+    if not st.session_state.get("custom_ready"):
+        return
+
+    try:
+        strategy = RuleStrategy(spec)
+    except Exception as exc:
+        st.error(f"The checker rejected this rule: {exc}")
+        return
+    summary = _run_and_show(
+        symbol, market, is_etf, start, end, sizing, strategy, warmup_calendar_days(longest_period(spec))
+    )
+    if summary is None:
+        return
+    _explanation(api_key, model, symbol, market, is_etf, start, end, sizing, strategy, summary)
+
+
+def _explanation(api_key, model, symbol, market, is_etf, start, end, sizing, strategy, summary) -> None:
+    """Second Grok call. Skipped entirely when there is no key."""
+    st.subheader("What Grok makes of this")
+    st.caption("This is a historical backtest, not financial advice. The paragraph below has to say so too.")
+    if not api_key:
+        st.info("Add an xAI key to have Grok explain the result. The numbers above are already complete without it.")
+        return
+    # Enough to know whether this is the same run as the explanation we already stored.
+    token = json.dumps(
+        {
+            "ticker": symbol,
+            "start": str(start),
+            "end": str(end),
+            "plain": summary.plain,
+            "trades": summary.trades,
+            "ev": summary.ev_r,
+            "model": model,
+        },
+        default=str,
+    )
+    if st.session_state.get("explained_for") != token:
+        payload = {
+            "ticker": symbol,
+            "market": market,
+            "rule": strategy.describe(),
+            "window_start": str(start),
+            "window_end": str(end),
+            "closed_trades": summary.trades,
+            "win_rate": summary.win_rate,
+            "ev_per_trade_r": summary.ev_r,
+            "avg_win_r": summary.avg_win_r,
+            "avg_loss_r": summary.avg_loss_r,
+            "profit_factor": None if summary.profit_factor is not None and summary.profit_factor == float("inf") else summary.profit_factor,
+            "max_drawdown_r": summary.max_dd_r,
+            "max_drawdown_pct": summary.max_dd_pct,
+            "cagr": summary.cagr,
+            "buy_and_hold_cagr": summary.buy_hold_cagr,
+            "fraction_of_days_in_the_market": summary.exposure,
+            "avg_hold_sessions": summary.avg_hold,
+            "exit_reasons": summary.exit_mix,
+            "early_warning_ready": summary.warning.ready,
+            "rolling_profit_factor": summary.warning.pf_value if summary.warning.pf_value != float("inf") else None,
+            "profit_factor_flag": summary.warning.pf_flag,
+            "rolling_win_rate": summary.warning.win_recent,
+            "full_sample_win_rate": summary.warning.win_full,
+            "win_rate_flag": summary.warning.win_flag,
+            "hold_time_flag": summary.warning.hold_flag,
+            "reminder": "These figures are a historical backtest. They are not a forecast and not advice.",
+        }
+        with st.spinner("Grok is reading the results…"):
+            try:
+                text = explain_results(payload, model=model.strip() or get_model(), api_key=api_key)
+            except AIError as exc:
+                st.error(str(exc))
+                return
+        st.session_state.explanation = text
+        st.session_state.explained_for = token
+    if st.session_state.get("explanation"):
+        st.markdown(st.session_state.explanation)
+
+
+def _builtin_controls(market: str) -> Strategy:
+    choice = st.sidebar.selectbox(
+        "Rule",
+        ["T-RSI2b  strict RSI(2)", "T-D7  Double Seven", "T-IBS  filtered IBS", "T-TOM  turn of the month"],
+    )
+    if choice.startswith("T-RSI2b"):
+        return _rsi_controls(market)
+    if choice.startswith("T-D7"):
+        return _d7_controls()
+    if choice.startswith("T-IBS"):
+        return _ibs_controls()
+    return _tom_controls()
+
+
+def _rsi_controls(market: str) -> RSI2b:
+    st.sidebar.caption("Close above the long average, RSI(2) below 5. No profit target.")
+    rsi_below = st.sidebar.number_input("RSI(2) below", min_value=0.5, max_value=50.0, value=5.0, step=0.5)
+    trend = int(st.sidebar.number_input("Trend average (days)", min_value=2, max_value=400, value=200, step=1))
+    exit_avg = int(st.sidebar.number_input("Exit average (days)", min_value=2, max_value=100, value=5, step=1))
+    with st.sidebar.expander("Stop, time limit, fill"):
+        atr_mult = st.number_input("ATR multiple", min_value=0.5, max_value=10.0, value=2.0, step=0.5)
+        min_atr = st.number_input("Minimum ATR multiple", min_value=0.0, max_value=10.0, value=1.0, step=0.5)
+        floor_tw = st.number_input("Taiwan floor (%)", min_value=0.0, max_value=30.0, value=4.0, step=0.5) / 100
+        floor_us = st.number_input("US floor (%)", min_value=0.0, max_value=30.0, value=2.5, step=0.5) / 100
+        hold = int(st.number_input("Time stop (sessions)", min_value=1, max_value=60, value=5, step=1))
+        default_discount = 0.5 if market == "US" else 0.0
+        # Keyed by market so switching from 0050.TW to SPY picks up the 0.5% US default
+        # instead of keeping the 0% Taiwan value.
+        discount = st.number_input(
+            "Limit, percent below the signal close",
+            min_value=0.0,
+            max_value=5.0,
+            value=default_discount,
+            step=0.1,
+            key=f"rsi_discount_{market}",
+            help="Lab default is 0% in Taiwan and 0.5% in the US. A session that never reaches the limit is cancelled.",
+        ) / 100
+    kwargs = dict(
+        rsi_below=float(rsi_below),
+        trend_period=trend,
+        exit_period=exit_avg,
+        atr_mult=float(atr_mult),
+        min_atr_mult=float(min_atr),
+        floor_pct_tw=float(floor_tw),
+        floor_pct_us=float(floor_us),
+        hold_sessions=hold,
+    )
+    if market == "US":
+        kwargs["us_entry_discount"] = float(discount)
+    else:
+        kwargs["tw_entry_discount"] = float(discount)
+    return RSI2b(**kwargs)
+
+
+def _d7_controls() -> DoubleSeven:
+    st.sidebar.caption("Lowest close of 7 days, while above the long average.")
+    trend = int(st.sidebar.number_input("Trend average (days)", min_value=2, max_value=400, value=200, step=1, key="d7_trend"))
+    lookback = int(st.sidebar.number_input("Lookback (days)", min_value=2, max_value=30, value=7, step=1))
+    use_stop, hold, entry_at, atr_mult = _lab_exit_controls("d7")
+    return DoubleSeven(
+        trend_period=trend,
+        lookback=lookback,
+        use_stop=use_stop,
+        hold_sessions=hold,
+        entry_at=entry_at,
+        atr_mult=atr_mult,
+    )
+
+
+def _ibs_controls() -> FilteredIBS:
+    st.sidebar.caption("Close in the bottom of the day's range, stretched under a band.")
+    trend = int(st.sidebar.number_input("Trend average (days)", min_value=2, max_value=400, value=200, step=1, key="ibs_trend"))
+    ibs_below = st.sidebar.number_input("IBS below", min_value=0.05, max_value=1.0, value=0.30, step=0.05)
+    high_n = int(st.sidebar.number_input("High lookback (days)", min_value=2, max_value=60, value=10, step=1))
+    range_n = int(st.sidebar.number_input("Range lookback (days)", min_value=2, max_value=60, value=25, step=1))
+    range_mult = st.sidebar.number_input("Range multiple", min_value=0.5, max_value=6.0, value=2.5, step=0.5)
+    use_stop, hold, entry_at, atr_mult = _lab_exit_controls("ibs")
+    return FilteredIBS(
+        trend_period=trend,
+        ibs_below=float(ibs_below),
+        high_lookback=high_n,
+        range_lookback=range_n,
+        range_mult=float(range_mult),
+        use_stop=use_stop,
+        hold_sessions=hold,
+        entry_at=entry_at,
+        atr_mult=atr_mult,
+    )
+
+
+def _tom_controls() -> TurnOfMonth:
+    st.sidebar.caption("Buy the close of day −2, sell the close of day +3.")
+    trend = int(st.sidebar.number_input("Trend average (days)", min_value=2, max_value=400, value=200, step=1, key="tom_trend"))
+    use_trend = st.sidebar.checkbox("Require a close above that average", value=True)
+    days_before = int(st.sidebar.number_input("Trading days before month-end", min_value=1, max_value=8, value=2, step=1))
+    exit_day = int(st.sidebar.number_input("Exit on trading day N of the new month", min_value=1, max_value=8, value=3, step=1))
+    use_stop = st.sidebar.checkbox("Lab stop", value=True, key="tom_stop")
+    return TurnOfMonth(
+        trend_period=trend,
+        use_trend_filter=use_trend,
+        days_before=days_before,
+        exit_day=exit_day,
+        use_stop=use_stop,
+    )
+
+
+def _lab_exit_controls(prefix: str):
+    """Stop, time stop, and fill, shared by Double Seven and IBS."""
+    use_stop = st.sidebar.checkbox("Lab stop", value=True, key=f"{prefix}_stop")
+    use_time = st.sidebar.checkbox("Time stop", value=True, key=f"{prefix}_time")
+    hold = int(st.sidebar.number_input("Time stop (sessions)", min_value=1, max_value=60, value=5, step=1, key=f"{prefix}_hold"))
+    published = st.sidebar.checkbox(
+        "Fill at the signal close (published blogs; not a fill you can get)",
+        value=False,
+        key=f"{prefix}_fill",
+    )
+    atr_mult = st.sidebar.number_input("ATR multiple", min_value=0.5, max_value=10.0, value=2.0, step=0.5, key=f"{prefix}_atr")
+    return use_stop, (hold if use_time else None), ("signal_close" if published else "next_open"), float(atr_mult)
+
+
+def _sizing_controls() -> Sizing:
+    with st.sidebar.expander("Account", expanded=False):
+        capital = float(st.number_input("Starting capital", min_value=1000.0, value=100_000.0, step=1000.0))
+        label = st.selectbox(
+            "Position size",
+            ["Whole account when in a trade", "Fixed risk (Lab-style)", "Percent of account at risk"],
+        )
+        risk_amount = 500.0
+        cap = 12_500.0
+        risk_pct = 0.02
+        if label.startswith("Fixed"):
+            risk_amount = float(st.number_input("Risk per trade (1 R, in currency)", min_value=1.0, value=500.0, step=50.0))
+            cap = float(st.number_input("Position cap", min_value=1.0, value=12_500.0, step=500.0))
+            mode = "fixed_risk"
+        elif label.startswith("Percent"):
+            risk_pct = float(st.number_input("Percent of account risked", min_value=0.1, max_value=100.0, value=2.0, step=0.5)) / 100
+            mode = "percent_risk"
+        else:
+            mode = "full"
+            st.caption("The whole account is invested on each trade and sits in cash when the rule is flat. This is the fair comparison with buy-and-hold.")
+    return Sizing(
+        mode=mode,
+        starting_capital=capital,
+        risk_amount=risk_amount,
+        cap=cap,
+        risk_pct=risk_pct,
+    )
+
+
+def _etf_choice(symbol: str, market: str) -> bool:
+    """Taiwan ETF codes start with 00. The box is there for the day that guess is wrong."""
+    if market != "TW":
+        st.sidebar.caption(describe_costs("US", False))
+        return False
+    auto = is_tw_etf(symbol)
+    st.sidebar.caption(describe_costs("TW", auto))
+    if auto:
+        if st.sidebar.checkbox("Charge the 0.3% stock tax instead"):
+            return False
+        return True
+    if st.sidebar.checkbox("Charge the 0.1% ETF tax instead"):
+        return True
+    return False
+
+
+def _warmup_for(strategy: Strategy) -> int:
+    periods = []
+    for attr in (
+        "trend_period",
+        "exit_period",
+        "atr_period",
+        "lookback",
+        "high_lookback",
+        "range_lookback",
+        "rsi_period",
+    ):
+        value = getattr(strategy, attr, None)
+        if isinstance(value, int):
+            periods.append(value)
+    return warmup_calendar_days(max(periods) if periods else 200)
+
+
+def _header() -> None:
+    st.markdown(
+        """
+        <div style="padding-bottom:0.2rem">
+          <div style="font-size:0.78rem;letter-spacing:0.08em;text-transform:uppercase;color:#6B6459">
+            Paper Trading Lab · Taiwan and US daily bars
+          </div>
+          <h1 style="margin:0.1rem 0 0.2rem 0;font-size:2rem;font-weight:650">grok-backtester</h1>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.caption(
+        "A trading rule, tested on history. Grok can turn a sentence into a rule and explain the result. "
+        "The numbers are a historical backtest, not a prediction and not financial advice."
+    )
+
+
+def _css() -> None:
+    st.markdown(
+        """
+        <style>
+          .block-container {padding-top: 1.1rem; padding-bottom: 2rem; max-width: 1180px;}
+          div[data-testid="stMetric"] {
+            background: #EFEAE2;
+            border-radius: 10px;
+            padding: 0.55rem 0.75rem;
+          }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def _show_rule(text: str) -> None:
+    """Render the checker's sentences as real paragraphs and bullets.
+
+    One Markdown blob glues the sentence after a list onto the last bullet.
+    Building the tags ourselves keeps "then sell" on its own line. The text
+    is the checker's, and it is escaped before it is shown.
+    """
+    parts: list[str] = []
+    items: list[str] = []
+
+    def flush() -> None:
+        if items:
+            lis = "".join(f"<li>{html.escape(item)}</li>" for item in items)
+            parts.append(f"<ul>{lis}</ul>")
+            items.clear()
+
+    for line in text.split("\n"):
+        if line.startswith("- "):
+            items.append(line[2:])
+        else:
+            flush()
+            if line.strip():
+                parts.append(f"<p>{html.escape(line)}</p>")
+    flush()
+    st.markdown("".join(parts), unsafe_allow_html=True)
+
+
+def _pct(value) -> str:
+    if value is None:
+        return "—"
+    return f"{value:.1%}"
+
+
+def _r(value, signed: bool = False) -> str:
+    if value is None:
+        return "—"
+    if signed:
+        return f"{value:.2f} R"
+    return f"{value:+.2f} R"
+
+
+def _pf(value) -> str:
+    if value is None:
+        return "—"
+    if value == float("inf"):
+        return "∞"
+    return f"{value:.2f}"
+
+
+if __name__ == "__main__":
+    main()
