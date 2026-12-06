@@ -20,6 +20,7 @@ import pandas as pd
 from backtester.data import DataError, detect_market, is_tw_etf, normalize_ticker, warmup_calendar_days
 from backtester.engine import BacktestResult, Sizing, Strategy, Trade, run_backtest
 from backtester.metrics import Summary, early_warning, profit_factor, summarize
+from backtester.money import format_money, money_summary
 
 
 # Community Cloud gets unhappy if one click downloads hundreds of names.
@@ -358,6 +359,44 @@ def summary_frame(report: BatchReport) -> pd.DataFrame:
             }
         )
     return pd.DataFrame.from_records(records)
+
+
+def money_frame(report: BatchReport) -> pd.DataFrame:
+    """Beginner view: one row per name and rule, final money against buy-and-hold."""
+    rows = []
+    for row in report.rows:
+        if row.summary is None or row.result is None:
+            rows.append(
+                {
+                    "Ticker": row.ticker,
+                    "Rule": row.strategy,
+                    "Started with": "",
+                    "Rule ended with": "",
+                    "Buy and hold ended with": "",
+                    "Result": "",
+                    "Rule total return": None,
+                    "Buy and hold total return": None,
+                    "Trades that made money": "",
+                    "Note": row.error,
+                }
+            )
+            continue
+        money = money_summary(row.result)
+        rows.append(
+            {
+                "Ticker": row.ticker,
+                "Rule": row.strategy,
+                "Started with": format_money(money.start_value, money.market),
+                "Rule ended with": format_money(money.rule_final, money.market),
+                "Buy and hold ended with": format_money(money.hold_final, money.market),
+                "Result": money.verdict,
+                "Rule total return": money.rule_return,
+                "Buy and hold total return": money.hold_return,
+                "Trades that made money": f"{money.wins} of {money.trades}",
+                "Note": "",
+            }
+        )
+    return pd.DataFrame(rows)
 
 
 def trades_frame(report: BatchReport) -> pd.DataFrame:

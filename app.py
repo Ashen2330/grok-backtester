@@ -29,6 +29,7 @@ from backtester.batch import (
     PRESET_TW_LARGE_CAPS,
     PRESET_US_LARGE_CAPS,
     parse_tickers,
+    money_frame,
     run_batch,
     summary_frame,
     trades_frame,
@@ -40,7 +41,13 @@ from backtester.ai import (
     get_model,
     translate_rule,
 )
-from backtester.charts import equity_figure, price_figure, profit_factor_figure, win_rate_figure
+from backtester.charts import (
+    equity_figure,
+    money_figure,
+    price_figure,
+    profit_factor_figure,
+    win_rate_figure,
+)
 from backtester.costs import describe_costs
 from backtester.data import (
     DataError,
@@ -52,6 +59,16 @@ from backtester.data import (
 )
 from backtester.engine import EngineError, Sizing, Strategy, run_backtest
 from backtester.metrics import Summary, summarize, trades_table
+from backtester.money import (
+    DISCLAIMER,
+    MoneySummary,
+    ai_payload as money_ai_payload,
+    default_capital,
+    format_money,
+    headline,
+    money_summary,
+    pct,
+)
 from backtester.rules_dsl import EXAMPLE_SPEC, EXAMPLE_TEXT, explain_rule, longest_period
 from backtester.strategies import DoubleSeven, FilteredIBS, RSI2b, RuleStrategy, TurnOfMonth
 
@@ -74,8 +91,22 @@ def load_bars(ticker: str, start_iso: str, end_iso: str) -> pd.DataFrame:
     return fetch_daily_bars(ticker, start_iso, end_iso)
 
 
+def _beginner() -> bool:
+    """Beginner is the default. The switch is the first control in the sidebar."""
+    return st.session_state.get("view_mode", "Beginner") == "Beginner"
+
+
 def main() -> None:
     _css()
+    st.sidebar.radio(
+        "View",
+        ["Beginner", "Expert"],
+        index=0,
+        horizontal=True,
+        key="view_mode",
+        help="Beginner shows simulated money: what your account would have grown to. "
+        "Expert shows R-multiples, profit factor and the early-warning panel.",
+    )
     _header()
     try:
         symbol = normalize_ticker(st.sidebar.text_input("Ticker", value="0050.TW"))
@@ -95,7 +126,7 @@ def main() -> None:
     mode = st.sidebar.radio("What to test", ["Built-in rule", "Plain-English rule"])
     strategy = _builtin_controls(market) if mode == "Built-in rule" else None
     is_etf = _etf_choice(symbol, market)
-    sizing = _sizing_controls()
+    sizing = _sizing_controls(market)
 
     tab_one, tab_batch = st.tabs(["One ticker", "Batch"])
     with tab_one:
@@ -143,10 +174,13 @@ def _run_and_show(symbol, market, is_etf, start, end, sizing, strategy: Strategy
         return None
     summary = summarize(result)
     _render_results(result, summary)
-    return summary
+    return result, summary
 
 
 def _render_results(result, summary: Summary) -> None:
+    if _beginner():
+        _render_beginner(result, summary)
+        return
     st.subheader(result.ticker)
     st.write(summary.plain)
     with st.expander("The rule, in one paragraph"):
@@ -166,6 +200,97 @@ def _render_results(result, summary: Summary) -> None:
 
     _early_warning(summary)
     _trades(result, summary)
+
+
+def _render_beginner(result, summary: Summary) -> None:
+    """Simulated money first. Everything in R sits in a collapsed expander."""
+    money = money_summary(result)
+    st.subheader(result.ticker)
+    _verdict_badge(money)
+    for paragraph in headline(money).split("\n\n"):
+        st.markdown(f"##### {paragraph}")
+    costs = "after fees and Taiwan sell tax" if result.market == "TW" else "after fees"
+    st.caption(
+        f"{DISCLAIMER} It assumes your starting money followed the rule, {costs}, "
+        "and that you sold on the last day. Past results do not predict future ones."
+    )
+    st.plotly_chart(money_figure(result), width="stretch")
+    st.caption(
+        "The last point of each line is what you would receive if you sold that close, after fees. "
+        "Dips in the green line are the rule losing money; flat stretches are the rule sitting in cash."
+    )
+    _money_metrics(money)
+    if money.trades < 30:
+        st.info(
+            f"Only {money.trades} closed trades. That is a small sample, so luck could explain a lot of this result."
+        )
+    with st.expander("The rule, in one paragraph"):
+        st.write(result.rule_text)
+        st.write(result.fill_note)
+    with st.expander("Advanced numbers (R, profit factor, early warning, price chart)"):
+        st.write(summary.plain)
+        _metric_row(summary)
+        _second_metric_row(summary, result)
+        st.plotly_chart(price_figure(result), width="stretch")
+        _early_warning(summary)
+    with st.expander("Every trade"):
+        _trades(result, summary)
+
+
+def _verdict_badge(money: MoneySummary) -> None:
+    colors = {
+        "Beat buy-and-hold": ("#1F4B3A", "#DDEBE3"),
+        "Lost to buy-and-hold": ("#9B3A2F", "#F4DEDA"),
+    }
+    ink, fill = colors.get(money.verdict, ("#6B6459", "#EFEAE2"))
+    st.markdown(
+        f'<span style="display:inline-block;padding:0.3rem 0.9rem;border-radius:999px;'
+        f'background:{fill};color:{ink};font-weight:650;font-size:1.05rem">{html.escape(money.verdict)}</span>',
+        unsafe_allow_html=True,
+    )
+
+
+def _money_metrics(money: MoneySummary) -> None:
+    market = money.market
+    first = st.columns(3)
+    first[0].metric(
+        "Total return",
+        pct(money.rule_return, signed=True),
+        help="How much your starting money grew or shrank by the last day, after fees.",
+    )
+    first[1].metric(
+        "Yearly growth",
+        pct(money.rule_cagr, signed=True),
+        help="The steady yearly rate that would turn your starting money into the final amount.",
+    )
+    first[2].metric(
+        "Worst drop from a peak",
+        pct(money.max_drop),
+        help="The biggest fall your account value had from its highest point so far. Smaller is smoother.",
+    )
+    st.caption(
+        f"Just buying and holding, for comparison: {pct(money.hold_return, signed=True)} total return, "
+        f"{pct(money.hold_cagr, signed=True)} yearly growth, worst drop {pct(money.hold_max_drop)}."
+    )
+    second = st.columns(3)
+    second[0].metric(
+        "Trades that made money",
+        f"{money.wins} of {money.trades}",
+        help="Closed trades that finished with a profit after fees. Winning often does not guarantee winning overall.",
+    )
+    avg = "—"
+    if money.avg_trade_pnl is not None:
+        avg = f"{format_money(money.avg_trade_pnl, market, signed=True)} ({pct(money.avg_trade_pct, signed=True)})"
+    second[1].metric(
+        "Average per trade",
+        avg,
+        help="The typical gain or loss of one trade, in money and as a percent of what you put into that trade.",
+    )
+    second[2].metric(
+        "Time invested",
+        pct(money.invested),
+        help="Share of days your money was in the stock. The rest of the time it sat in cash.",
+    )
 
 
 def _metric_row(summary: Summary) -> None:
@@ -366,21 +491,23 @@ def _plain_english(symbol, market, is_etf, start, end, sizing) -> None:
     except Exception as exc:
         st.error(f"The checker rejected this rule: {exc}")
         return
-    summary = _run_and_show(
+    shown = _run_and_show(
         symbol, market, is_etf, start, end, sizing, strategy, warmup_calendar_days(longest_period(spec))
     )
-    if summary is None:
+    if shown is None:
         return
-    _explanation(api_key, model, symbol, market, is_etf, start, end, sizing, strategy, summary)
+    result, summary = shown
+    _explanation(api_key, model, symbol, market, is_etf, start, end, sizing, strategy, summary, result)
 
 
-def _explanation(api_key, model, symbol, market, is_etf, start, end, sizing, strategy, summary) -> None:
+def _explanation(api_key, model, symbol, market, is_etf, start, end, sizing, strategy, summary, result) -> None:
     """Second Grok call. Skipped entirely when there is no key."""
     st.subheader("What Grok makes of this")
     st.caption("This is a historical backtest, not financial advice. The paragraph below has to say so too.")
     if not api_key:
         st.info("Add an xAI key to have Grok explain the result. The numbers above are already complete without it.")
         return
+    beginner = _beginner()
     # Enough to know whether this is the same run as the explanation we already stored.
     token = json.dumps(
         {
@@ -391,6 +518,7 @@ def _explanation(api_key, model, symbol, market, is_etf, start, end, sizing, str
             "trades": summary.trades,
             "ev": summary.ev_r,
             "model": model,
+            "view": "beginner" if beginner else "expert",
         },
         default=str,
     )
@@ -423,9 +551,14 @@ def _explanation(api_key, model, symbol, market, is_etf, start, end, sizing, str
             "hold_time_flag": summary.warning.hold_flag,
             "reminder": "These figures are a historical backtest. They are not a forecast and not advice.",
         }
+        if beginner:
+            payload = money_ai_payload(result, money_summary(result))
+            payload["rule"] = strategy.describe()
         with st.spinner("Grok is reading the results…"):
             try:
-                text = explain_results(payload, model=model.strip() or get_model(), api_key=api_key)
+                text = explain_results(
+                    payload, model=model.strip() or get_model(), api_key=api_key, beginner=beginner
+                )
             except AIError as exc:
                 st.error(str(exc))
                 return
@@ -555,9 +688,20 @@ def _lab_exit_controls(prefix: str):
     return use_stop, (hold if use_time else None), ("signal_close" if published else "next_open"), float(atr_mult)
 
 
-def _sizing_controls() -> Sizing:
+def _sizing_controls(market: str) -> Sizing:
     with st.sidebar.expander("Account", expanded=False):
-        capital = float(st.number_input("Starting capital", min_value=1000.0, value=100_000.0, step=1000.0))
+        # Keyed by market so switching from 0050.TW to SPY picks up US$10,000 instead of NT$100,000.
+        capital = float(
+            st.number_input(
+                "Starting capital",
+                min_value=1000.0,
+                value=default_capital(market),
+                step=1000.0,
+                key=f"capital_{market}",
+                help="Default NT$100,000 for Taiwan tickers and US$10,000 for US tickers. "
+                "Beginner mode shows what this money would have grown to.",
+            )
+        )
         label = st.selectbox(
             "Position size",
             ["Whole account when in a trade", "Fixed risk (Lab-style)", "Percent of account at risk"],
@@ -691,6 +835,9 @@ def _batch_panel(start, end, sizing: Sizing) -> None:
         return
     if report.warning:
         st.warning(report.warning)
+    if _beginner():
+        _batch_beginner(report, sizing)
+        return
     st.caption(
         f"At most {MAX_TICKERS} names per run. Each name is its own account of "
         f"{sizing.starting_capital:,.0f}. The pooled row stacks every closed trade. "
@@ -737,6 +884,40 @@ def _batch_panel(start, end, sizing: Sizing) -> None:
         file_name="batch_trades.csv",
         mime="text/csv",
         disabled=trades.empty,
+    )
+
+
+def _batch_beginner(report, sizing: Sizing) -> None:
+    """Per name: what the money became, against buy-and-hold. No R."""
+    st.caption(
+        f"At most {MAX_TICKERS} names per run. Each name is its own account that starts with "
+        f"{sizing.starting_capital:,.0f} in its own currency (NT$ for Taiwan names, US$ for US names). "
+        f"{DISCLAIMER}"
+    )
+    for pooled in report.pooled:
+        st.markdown(f"**{pooled.beat_line}**")
+    frame = money_frame(report)
+    if frame.empty:
+        st.info("Nothing to show yet.")
+        return
+    st.dataframe(
+        frame,
+        width="stretch",
+        hide_index=True,
+        column_config={
+            "Rule total return": st.column_config.NumberColumn("Rule total return", format="percent"),
+            "Buy and hold total return": st.column_config.NumberColumn("Buy and hold total return", format="percent"),
+        },
+    )
+    st.caption(
+        "Result says whether the rule ended with more money than just buying and holding that name. "
+        "Switch to Expert for win rate in R, profit factor and the early-warning flags."
+    )
+    st.download_button(
+        "Download this table (CSV)",
+        data=frame.to_csv(index=False).encode("utf-8"),
+        file_name="batch_money_summary.csv",
+        mime="text/csv",
     )
 
 
