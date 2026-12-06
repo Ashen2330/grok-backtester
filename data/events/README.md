@@ -4,9 +4,9 @@ This folder is where a list of outside events lives. The Streamlit app reads a f
 
 ## Example: `elon_musk_100m_views.csv`
 
-Seven real @elonmusk posts that each passed 100 million views, from 22 March 2026 through 21 May 2026. The times and view counts come from a public X search. The app can load this file from the Event dates page.
+72 real @elonmusk posts that each passed 100 million views, from 16 January 2025 through 9 October 2026. The times and view counts come from a scan of about 11,000 original posts from 8 January 2025 through 6 December 2026. The app can load this file from the Event dates page.
 
-**Coverage is partial.** Only parts of October 2025 through December 2026 were scanned. Posts outside those slices, and posts inside the slices that the search did not return, are not in the file. This is not every @elonmusk post that crossed 100 million views.
+**Coverage still has small gaps.** The scan missed mainly 1–8 January 2025, 31 January–19 February 2025, and 28 February–8 March 2025, plus scattered overnight hours. A post in one of those gaps that crossed 100 million views is not in the file.
 
 `scripts/fetch_x_events.py` can write a file in this shape from X. It reads `X_BEARER_TOKEN` from the environment. Do not commit that token. A CSV of post times is safe to commit if you want the dates in the repo. The token is not.
 

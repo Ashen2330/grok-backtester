@@ -98,9 +98,10 @@ from backtester.strategies import DoubleSeven, FilteredIBS, RSI2b, RuleStrategy,
 
 _EXAMPLE_EVENT_CSV = Path(__file__).resolve().parent / "data" / "events" / "elon_musk_100m_views.csv"
 _EXAMPLE_EVENT_NOTE = (
-    "Seven @elonmusk posts over 100 million views, 22 March 2026 through 21 May 2026. "
-    "Coverage is partial: only parts of October 2025 through December 2026 were scanned, "
-    "so this is not every post that crossed the line."
+    "72 @elonmusk posts over 100 million views, 16 January 2025 through 9 October 2026, "
+    "from a scan of about 11,000 original posts (8 January 2025 through 6 December 2026). "
+    "Small gaps remain: mainly 1–8 January 2025, 31 January–19 February 2025, "
+    "28 February–8 March 2025, and scattered overnight hours."
 )
 
 
