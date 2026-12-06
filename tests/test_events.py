@@ -134,6 +134,21 @@ def test_an_offset_or_a_timezone_column_is_not_read_as_utc():
     assert zoned["time_utc"].iloc[0] == same["time_utc"].iloc[0]
 
 
+def test_the_bundled_post_sample_parses_and_the_readme_says_the_scan_is_partial():
+    """The committed file is the real seven-post sample. This only checks that it loads."""
+    text = (ROOT / "data" / "events" / "elon_musk_100m_views.csv").read_text()
+    events, warnings = parse_events(csv_text=text)
+    assert warnings == []
+    assert len(events) == 7
+    assert events["time_utc"].iloc[0] == pd.Timestamp("2026-03-22T20:57:08Z")
+    assert events["time_utc"].iloc[-1] == pd.Timestamp("2026-05-21T14:13:32Z")
+    assert float(events["value"].min()) >= 100_000_000
+    readme = (ROOT / "data" / "events" / "README.md").read_text().lower()
+    assert "partial" in readme
+    assert "october 2025" in readme
+    assert "december 2026" in readme
+
+
 def test_parser_skips_a_bad_row_and_rejects_a_file_with_no_date_column():
     frame, warnings = parse_events(pasted="not a date\n2024-01-02, kept, 1")
     assert len(frame) == 1

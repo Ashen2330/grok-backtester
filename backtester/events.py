@@ -98,7 +98,7 @@ _STAMP_RE = re.compile(
     re.IGNORECASE,
 )
 
-_DATE_COLUMNS = ("date", "timestamp", "datetime", "time", "created_at", "event_time")
+_DATE_COLUMNS = ("date", "timestamp", "timestamp_utc", "datetime", "time", "created_at", "event_time")
 _LABEL_COLUMNS = ("label", "text", "name", "title")
 _VALUE_COLUMNS = ("value", "views", "impressions", "impression_count")
 _TZ_COLUMNS = ("timezone", "tz", "time_zone")

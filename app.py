@@ -22,6 +22,7 @@ from __future__ import annotations
 import html
 import json
 from datetime import date, timedelta
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -93,6 +94,14 @@ from backtester.rules_dsl import (
     longest_period,
 )
 from backtester.strategies import DoubleSeven, FilteredIBS, RSI2b, RuleStrategy, TurnOfMonth
+
+
+_EXAMPLE_EVENT_CSV = Path(__file__).resolve().parent / "data" / "events" / "elon_musk_100m_views.csv"
+_EXAMPLE_EVENT_NOTE = (
+    "Seven @elonmusk posts over 100 million views, 22 March 2026 through 21 May 2026. "
+    "Coverage is partial: only parts of October 2025 through December 2026 were scanned, "
+    "so this is not every post that crossed the line."
+)
 
 
 st.set_page_config(
@@ -744,6 +753,15 @@ def _event_panel(symbol, market, is_etf, start, end, sizing, cfg: dict) -> None:
 def _event_inputs():
     """Shared by Event dates mode and a plain-English event rule. Widget keys match, so a paste survives a mode switch."""
     token = int(st.session_state.get("event_csv_token", 0))
+    if _EXAMPLE_EVENT_CSV.is_file() and st.button(
+        "Load example: Elon Musk posts over 100M views",
+        help=_EXAMPLE_EVENT_NOTE,
+    ):
+        st.session_state["event_csv_bytes"] = _EXAMPLE_EVENT_CSV.read_bytes()
+        st.session_state["event_csv_name"] = _EXAMPLE_EVENT_CSV.name
+        st.session_state["event_text"] = ""
+        st.session_state["event_csv_token"] = token + 1
+        st.rerun()
     uploaded = st.file_uploader(
         "CSV of events",
         type=["csv"],
@@ -757,7 +775,10 @@ def _event_inputs():
         st.session_state["event_csv_name"] = uploaded.name
     raw = st.session_state.get("event_csv_bytes")
     if raw:
-        st.caption(f"Using {st.session_state.get('event_csv_name', 'the uploaded CSV')}.")
+        loaded_name = st.session_state.get("event_csv_name", "the uploaded CSV")
+        st.caption(f"Using {loaded_name}.")
+        if loaded_name == _EXAMPLE_EVENT_CSV.name:
+            st.caption(_EXAMPLE_EVENT_NOTE)
         if st.button("Remove uploaded CSV", key="event_csv_clear"):
             st.session_state.pop("event_csv_bytes", None)
             st.session_state.pop("event_csv_name", None)

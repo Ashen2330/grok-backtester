@@ -1,6 +1,12 @@
 # Event CSV
 
-This folder is where a list of outside events lives. The Streamlit app reads a file you upload or dates you paste. It does not download posts, and it does not ship a real event list. Add your own CSV when you have one.
+This folder is where a list of outside events lives. The Streamlit app reads a file you upload, dates you paste, or the example file below. It does not download posts.
+
+## Example: `elon_musk_100m_views.csv`
+
+Seven real @elonmusk posts that each passed 100 million views, from 22 March 2026 through 21 May 2026. The times and view counts come from a public X search. The app can load this file from the Event dates page.
+
+**Coverage is partial.** Only parts of October 2025 through December 2026 were scanned. Posts outside those slices, and posts inside the slices that the search did not return, are not in the file. This is not every @elonmusk post that crossed 100 million views.
 
 `scripts/fetch_x_events.py` can write a file in this shape from X. It reads `X_BEARER_TOKEN` from the environment. Do not commit that token. A CSV of post times is safe to commit if you want the dates in the repo. The token is not.
 
@@ -8,7 +14,7 @@ This folder is where a list of outside events lives. The Streamlit app reads a f
 
 | Column | Required | Meaning |
 | --- | --- | --- |
-| `date` | yes | A calendar date `YYYY-MM-DD`, or a timestamp. Other accepted headers: `timestamp`, `datetime`, `time`, `created_at`, `event_time`. |
+| `date` | yes | A calendar date `YYYY-MM-DD`, or a timestamp. Other accepted headers: `timestamp`, `timestamp_utc`, `datetime`, `time`, `created_at`, `event_time`. |
 | `label` | no | Short text shown on the chart and in the trade table. Other accepted headers: `text`, `name`, `title`. |
 | `value` | no | A number, for example an impression count. Other accepted headers: `views`, `impressions`, `impression_count`. |
 | `timezone` | no | Used only when `date` has no offset. An IANA name such as `America/New_York`, `US/Eastern`, or `Asia/Taipei`. |
