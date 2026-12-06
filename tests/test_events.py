@@ -147,6 +147,14 @@ def test_the_bundled_post_sample_parses_and_the_readme_names_the_gaps():
     assert "11,000" in readme or "11k" in readme
     assert "1–8 january 2025" in readme or "1-8 january 2025" in readme
     assert "overnight" in readme
+    wider_text = (ROOT / "data" / "events" / "elon_musk_50m_views.csv").read_text()
+    wider, wider_warnings = parse_events(csv_text=wider_text)
+    assert wider_warnings == []
+    assert len(wider) == 1027
+    assert wider["time_utc"].iloc[0] == pd.Timestamp("2025-01-09T05:03:36Z")
+    assert wider["time_utc"].iloc[-1] == pd.Timestamp("2026-11-11T18:28:46Z")
+    assert float(wider["value"].min()) >= 50_000_000
+    assert "50 million" in readme
 
 
 def test_parser_skips_a_bad_row_and_rejects_a_file_with_no_date_column():
