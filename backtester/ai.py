@@ -68,6 +68,16 @@ If closed_trades is under 30, say the sample is small.
 If a flag is true, say it is a reason to look, not an automatic decision to stop.
 """
 
+EXPLAIN_SYSTEM_BEGINNER = """You explain a stock-rule backtest to an ordinary investor who has never heard of R-multiples, profit factor or drawdown tables.
+Use only the numbers in the JSON. Do not invent trades, causes, win rates, or news.
+Talk in plain money language, using the currency in the JSON: what the starting money turned into, what buying and holding turned it into, and the yearly growth of each.
+Never use the words R, R-multiple, profit factor, expectancy or early warning.
+Do not tell the reader to buy or sell anything. Do not predict the future.
+Start with this sentence, exactly: "This is a historical backtest, not financial advice."
+Then two or three short paragraphs: did the rule beat buy-and-hold and by how much in money, how bumpy the ride was (the worst drop from a peak), and what the share of trades that made money and the average gain or loss per trade say.
+If trades is under 30, say the sample is small, so luck could explain a lot.
+"""
+
 
 class AIError(Exception):
     """A failure the page can show. The message has already had any key scrubbed out."""
@@ -152,8 +162,13 @@ def translate_rule(text: str, *, model: str, api_key: str | None = None, client:
         raise AIError(f"The rule did not pass the checker: {exc}") from exc
 
 
-def explain_results(payload: dict, *, model: str, api_key: str | None = None, client: Any = None) -> str:
-    """Plain-language notes on a finished run. Always labeled as a backtest."""
+def explain_results(
+    payload: dict, *, model: str, api_key: str | None = None, client: Any = None, beginner: bool = False
+) -> str:
+    """Plain-language notes on a finished run. Always labeled as a backtest.
+
+    ``beginner=True`` uses the money-only prompt, with no R jargon.
+    """
     if client is None:
         if not api_key:
             raise AIError("Add an xAI key to ask Grok about these results.")
@@ -163,7 +178,7 @@ def explain_results(payload: dict, *, model: str, api_key: str | None = None, cl
             model=model,
             store=False,
             input=[
-                {"role": "system", "content": EXPLAIN_SYSTEM},
+                {"role": "system", "content": EXPLAIN_SYSTEM_BEGINNER if beginner else EXPLAIN_SYSTEM},
                 {"role": "user", "content": json.dumps(payload)},
             ],
         )

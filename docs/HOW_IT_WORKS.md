@@ -10,6 +10,8 @@ The one-sentence version: the page downloads daily prices, a rule says "buy" or 
 
 The left-hand bar is inputs: ticker, dates, which rule, the stop, and how big the account is. The main area is the result. Changing an input runs the script again from the top. That is why the backtest updates without a separate Run button for the built-in rules.
 
+**Beginner and Expert.** The first control in the sidebar is a View switch, and Beginner is the default. Beginner leads with simulated money: "if you had put NT$100,000 (US$10,000 for US names) into this rule on the first day, you'd have about X by the last day, and buy-and-hold would have given Y", a Beat / Lost badge, a two-line account-value chart in currency, and plain metrics (total return, yearly growth, worst drop from a peak, trades that made money, average per trade, time invested). R, profit factor and the early-warning panel move into a collapsed "Advanced numbers" box. Expert is the original view, unchanged. Both views read the same equity curve and buy-and-hold line from the one engine, so there is no second backtester. In Batch, Beginner shows each name's final money against buy-and-hold and the "beat buy-and-hold on N of M" line.
+
 There are two tabs.
 
 **One ticker** is the original page. It has two modes.
@@ -142,6 +144,10 @@ The definitions, so the number on the page and the number in a test are the same
 - **Exposure.** The fraction of days the account was in a trade. This is the sentence that explains a tiny CAGR next to a non-terrible average R: the rule was in cash most of the time.
 
 Open trades are left out of the win rate, the average R, and the profit factor.
+
+### `backtester/money.py`
+
+The Beginner-mode numbers, as pure functions of the engine's equity curve and closed trades: final value, total return, CAGR, max drawdown percent, win count, average trade in currency and percent (profit over entry price times shares), time invested, and the Beat / Lost verdict. It also builds the money-only payload for Grok's Beginner explanation, whose prompt in `ai.py` asks for plain money language and bans R jargon. `tests/test_money.py` covers all of it with made-up prices.
 
 ### `backtester/charts.py`
 

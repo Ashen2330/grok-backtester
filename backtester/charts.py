@@ -57,6 +57,38 @@ def equity_figure(result: BacktestResult) -> go.Figure:
     return fig
 
 
+def money_figure(result: BacktestResult) -> go.Figure:
+    """Beginner view: account value in currency, the rule against buy-and-hold, drawn large."""
+    from backtester.money import currency_symbol
+
+    symbol = currency_symbol(result.market)
+    equity = result.equity
+    fig = go.Figure()
+    fig.add_trace(
+        go.Scatter(
+            x=equity["date"],
+            y=equity["strategy"],
+            name="This rule",
+            line=dict(color=_GREEN, width=3),
+            hovertemplate=symbol + "%{y:,.0f}",
+        )
+    )
+    fig.add_trace(
+        go.Scatter(
+            x=equity["date"],
+            y=equity["buy_hold"],
+            name="Just buying and holding",
+            line=dict(color=_SAND, width=3, dash="dash"),
+            hovertemplate=symbol + "%{y:,.0f}",
+        )
+    )
+    _polish(fig, f"What your {symbol}{result.starting_capital:,.0f} would have become")
+    fig.update_layout(height=520, margin=dict(l=16, r=16, t=96, b=16))
+    fig.update_layout(legend=dict(orientation="h", yanchor="bottom", y=1.0, x=0))
+    fig.update_yaxes(title=f"Account value ({symbol})", gridcolor=_GRID, tickprefix=symbol, separatethousands=True)
+    return fig
+
+
 def price_figure(result: BacktestResult) -> go.Figure:
     """Close, the averages the rule used, and a marker for every fill."""
     prices = result.prices

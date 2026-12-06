@@ -12,6 +12,7 @@ Type a trading rule in plain English, and this app turns it into a checked rule,
 ## What it does
 
 - Tests a trading rule on 10 years of daily Taiwan and US stock bars, with realistic fees and Taiwan sell tax.
+- **Beginner / Expert switch** (Beginner is the default): Beginner shows what NT$100,000 or US$10,000 would have grown to against buy-and-hold, in plain money; Expert keeps the R numbers.
 - Reports results in R-multiples (profit or loss measured in units of the initial stop distance), next to buy-and-hold.
 - Has a Batch tab that runs the rules across a list of tickers, with one pooled row per rule.
 - Raises an early-warning flag when a rule's recent trades look worse than its full history.
@@ -55,6 +56,12 @@ You can also set the environment variable `XAI_API_KEY`. The real secrets file i
 This repo is part of the [grok-bot-team](https://github.com/Ashen2330/grok-bot-team) setup, the team of bots that built and runs it.
 
 The numbers are a historical backtest. They are not a prediction and not financial advice.
+
+## Beginner mode
+
+![Beginner mode: what NT$100,000 would have become, against buy-and-hold](docs/screenshots/beginner-mode-0050.png)
+
+Beginner mode (the default) answers "how much money would I have?" first, with a Beat or Lost badge, a currency chart and a few plain metrics. R, profit factor and the early-warning panel sit in a collapsed "Advanced numbers" box, and the Expert view shows them up front.
 
 ## What a run is showing
 
