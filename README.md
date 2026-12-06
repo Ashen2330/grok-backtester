@@ -12,6 +12,7 @@ Type a trading rule in plain English, and this app turns it into a checked rule,
 ## What it does
 
 - Tests a trading rule on 10 years of daily Taiwan and US stock bars, with realistic fees and Taiwan sell tax.
+- Buys on a list of event dates (a CSV or a paste) as well as on price indicators, with a stop, a take-profit, and a maximum hold.
 - **Beginner / Expert switch** (Beginner is the default): Beginner shows what NT$100,000 or US$10,000 would have grown to against buy-and-hold, in plain money; Expert keeps the R numbers.
 - Reports results in R-multiples (profit or loss measured in units of the initial stop distance), next to buy-and-hold.
 - Has a Batch tab that runs the rules across a list of tickers, with one pooled row per rule.
@@ -97,6 +98,39 @@ On a copy without a key, the second tab explains how to add one, and it can stil
 
 The sentence names 2330. The run still uses the sidebar ticker. Grok cannot switch it. On this page that produced 27 trades on `0050.TW`, a 48.1% win rate, and −0.03 R per trade. Most of them exited on the 3-session time stop.
 
+## Event-driven backtests
+
+Choose **Event dates** next to the built-in rules. Upload a CSV or paste dates. Each date is a buy. The usual fees still come off, the equity chart still has the buy-and-hold line, and the price chart marks the events. A sentence such as "buy TSLA the day after each event, sell at −8% or +15%" goes through the same JSON checker as any other plain-English rule. The checker still rejects anything that is not on its list, and the app still never runs model output as code. The dates come from you. Grok does not invent them, and the app does not call X.
+
+The first use is buying TSLA after an @elonmusk post clears 100 million views, then getting out by the stop or the target. [data/events/elon_musk_100m_views.csv](data/events/elon_musk_100m_views.csv) is seven of those posts, 22 March 2026 through 21 May 2026. The Event dates page can load it. Coverage is partial: only parts of October 2025 through December 2026 were scanned, so it is not every post that crossed the line. `scripts/fetch_x_events.py` can build another CSV. It reads `X_BEARER_TOKEN` from the environment only. Do not commit the token, and do not put it in Streamlit secrets. The deployed app never sees it. The column layout is in [data/events/README.md](data/events/README.md).
+
+**When the order is filled.** Timestamps are UTC unless they have an offset or the row names a timezone. They are converted to US/Eastern (`America/New_York`) for a US ticker and to `Asia/Taipei` for `.TW` and `.TWO`. You buy the first session open strictly after that moment.
+
+- During the cash session (New York 9:30 to 16:00, Taipei 9:00 to 13:30; the close itself is not inside the session) that open is the next session's open.
+- Before the open, you buy that session's open.
+- After the close, on a weekend, or on a holiday, the event rolls forward to the next session's open. A holiday is a date with no bar in the file. There is no separate holiday calendar.
+- A date with no time is midnight UTC, which is still before the cash open in both cities, so a trading-day date enters that session.
+
+"The day after each event" in a plain-English rule is this mapping, with no extra delay. **Extra sessions to wait** (or `event_delay_sessions` in the checked JSON) adds trading days after that open. The checked text says which one will run.
+
+**Exits.** The defaults are an **8% stop-loss**, a **15% take-profit**, and a **maximum hold of 20 trading days**. All three are adjustable. A trade cannot stay open past the hold. Nothing is sold on the entry day. In the US the stop and the target can fill during a later session (at that price, or at the open if the session gaps through it). In Taiwan they are checked on the close, and a wick does not count. If a US bar trades through both the stop and the target, the stop is filled.
+
+**Overlapping events.** One position at a time. A new event is ignored while a trade is open, and it is also ignored on the session that trade exits. It is not queued. If several events map to the same session, the earliest is kept and the others are dropped.
+
+**Costs.** The same commissions as every other rule (and Taiwan's sell tax). There is no extra slippage percentage. The fill is the session open, not the price at the moment of the event.
+
+**Small samples.** Fewer than 10 closed trades is marked on the page: the results aren't statistically meaningful.
+
+```bash
+export X_BEARER_TOKEN="paste-your-token-here"
+python scripts/fetch_x_events.py \
+  --user USERNAME \
+  --min-views 100000000 \
+  --start 2024-01-01 \
+  --end 2024-12-31 \
+  --out data/events/USERNAME.csv
+```
+
 ## Batch
 
 The Batch tab takes a paste of tickers (commas, spaces, or new lines; `2330` still becomes `2330.TW`) or a one-click preset. The presets are today's large caps, so a name that fell out of the list is missing and the study is flattered. The page says that. That is survivorship bias.
@@ -136,6 +170,8 @@ flowchart LR
 8. **metrics.py** turns the trades into win rate, EV per trade in R, profit factor, drawdown, CAGR, and the early-warning flags.
 9. **charts.py** draws the equity curve, the price with entry and exit marks, and the two warning lines.
 10. **batch.py** calls that same engine once per name. It does not contain a second backtester. It stacks the trades into the pooled row and skips a name that Yahoo does not return.
+
+**events.py** turns a list of timestamps into session opens and runs that list through the same engine. It does not call X. `scripts/fetch_x_events.py` is the only piece that talks to X, and only when you run it.
 
 A plain-language walkthrough of every file, written for someone who does not write code, is in [docs/HOW_IT_WORKS.md](docs/HOW_IT_WORKS.md).
 
@@ -195,7 +231,7 @@ The Lab compares live trades with an earlier backtest. This screen only has the 
 
 Grok is used for two jobs, and only these two.
 
-1. **Translate.** A sentence goes to the xAI Responses API with a JSON schema. The reply is checked by `rules_dsl.py` before it can run. The checker allows a short list of indicators, comparisons, a stop, and a time stop. It rejects anything else. The page shows the checked rule in words, and you press Run. The default model is `grok-4.7`, which is the model xAI's text docs were recommending when this was written (docs checked December 2026). The box on the AI tab, the `XAI_MODEL` secret, or the environment variable of the same name can change it.
+1. **Translate.** A sentence goes to the xAI Responses API with a JSON schema. The reply is checked by `rules_dsl.py` before it can run. The checker allows a short list of indicators, comparisons, a stop, a take-profit, and a time stop. It also accepts an event rule: buy the dates you supply, with a percent stop, a percent take-profit, and a maximum hold. It rejects anything else. The page shows the checked rule in words, and you press Run. The default model is `grok-4.7`, which is the model xAI's text docs were recommending when this was written (docs checked December 2026). The box on the AI tab, the `XAI_MODEL` secret, or the environment variable of the same name can change it.
 2. **Explain.** After a plain-English rule has run, a second call describes the numbers in ordinary language. The prompt tells it to use only the numbers it was given, and to open with "This is a historical backtest, not financial advice." The page prints that sentence itself as well.
 
 The model never chooses the ticker that gets downloaded, and the app never calls `eval` or `exec` on anything it returns. The tests include a fake xAI client, so they do not need a key, and they include a scan that fails if any module in `backtester/` starts calling `eval` or `exec`.
@@ -206,14 +242,15 @@ The model never chooses the ticker that gets downloaded, and the app never calls
 pytest
 ```
 
-The tests cover Wilder RSI, Wilder ATR, SMA, and IBS against hand-computed values; the Taiwan minimum commission, half-up rounding, the ETF tax, and the US 0.08% with no minimum; ticker cleanup; the engine's fills, the Taiwan close-stop, the US gap-stop, a round trip that loses only the fees, and a check that editing future bars does not change a finished trade; the four rules on small made-up series; the JSON checker; the translate-then-backtest path with a mocked Grok response; and the batch runner (a bad name does not stop the next name, the 50-name cap, and a pool that counts trades rather than tickers).
+The tests cover Wilder RSI, Wilder ATR, SMA, and IBS against hand-computed values; the Taiwan minimum commission, half-up rounding, the ETF tax, and the US 0.08% with no minimum; ticker cleanup; the engine's fills, the Taiwan close-stop, the US gap-stop, a round trip that loses only the fees, and a check that editing future bars does not change a finished trade; the four rules on small made-up series; the JSON checker; the translate-then-backtest path with a mocked Grok response; the batch runner (a bad name does not stop the next name, the 50-name cap, and a pool that counts trades rather than tickers); and event dates (a timestamp after the close, on a weekend, and on a holiday, the stop, the take-profit, the maximum hold, and the same fees). The X script is tested with synthetic posts. The tests do not call X.
 
 ## Limitations
 
 - **Daily bars only.** There is no intraday path. Taiwan's 1:10 PM check is the daily close. A US stop uses the day's low and open, which is as close as a daily bar can get to a resting stop.
 - **Survivorship.** You type a ticker that exists today. A stock that was delisted is not in the test unless you still have its history. A single-name test is not the Lab's 50-stock study.
 - **Yahoo's adjustments.** Prices are split-adjusted and dividend-adjusted (`auto_adjust=True`). A split does not look like a crash. Cash dividends are not added as cash. They are baked into the price, which matters for a high-dividend ETF such as 0050. Yahoo sometimes revises those adjusted prices by a tiny amount.
-- **One position, long only, no partial fills beyond the limit rule above.** No shorting, no overlapping trades, no market-impact model.
+- **One position, long only, no partial fills beyond the limit rule above.** No shorting, no overlapping trades, no market-impact model. An event that arrives while a trade is open is ignored, not queued.
+- **Event studies are often short.** Fewer than 10 closed trades is not a statistically meaningful sample. The page says so.
 - **The calendar is the bars you have.** A holiday missing from the download shifts turn-of-the-month by a day.
 - **Not financial advice.** A backtest is a story about the past. Thirty trades is a small sample. The Lab's own note says an edge much under about 0.4 R per trade will not look real at 30 trades.
 

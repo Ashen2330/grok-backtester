@@ -234,7 +234,20 @@ def trades_table(trades: list[Trade]) -> pd.DataFrame:
                 "stop_was_armed": trade.stop_was_armed,
             }
         )
+        if _trade_has_event_fields(trade):
+            rows[-1]["event_time"] = trade.event_time
+            rows[-1]["event_label"] = trade.event_label
+            rows[-1]["event_value"] = trade.event_value
+            rows[-1]["target_price"] = trade.target_price
     return pd.DataFrame(rows)
+
+
+def _trade_has_event_fields(trade: Trade) -> bool:
+    if getattr(trade, "event_time", "") or getattr(trade, "event_label", ""):
+        return True
+    if getattr(trade, "event_value", None) is not None:
+        return True
+    return getattr(trade, "target_price", None) is not None
 
 
 def ai_payload(result: BacktestResult, summary: Summary) -> dict:

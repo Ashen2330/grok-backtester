@@ -1,13 +1,16 @@
 """grok-backtester, the page.
 
-Three paths share one engine:
+Four paths share one engine:
 
 * One ticker, built-in rule. Pick T-RSI2b, T-D7, T-IBS, or T-TOM, edit the
   Lab's numbers in the sidebar, and the backtest runs. No API key.
 * One ticker, plain English. Grok turns a sentence into a JSON spec, the
   checker in ``rules_dsl`` accepts or rejects it, and you see the rule in
   words before it runs. With no key, this path explains how to add one and
-  can still run a built-in example that never calls the API.
+  can still run a built-in example that never calls the API. A sentence
+  about events uses the same checker. The dates still come from you.
+* One ticker, event dates. A CSV or a paste of timestamps is the buy
+  signal. The app does not call X.
 * Batch. The same engine, once per name, for a pasted list or a large-cap
   preset. A bad name is a row with a message.
 
@@ -19,6 +22,7 @@ from __future__ import annotations
 import html
 import json
 from datetime import date, timedelta
+from pathlib import Path
 
 import pandas as pd
 import streamlit as st
@@ -58,6 +62,17 @@ from backtester.data import (
     warmup_calendar_days,
 )
 from backtester.engine import EngineError, Sizing, Strategy, run_backtest
+from backtester.events import (
+    DEFAULT_HOLD_SESSIONS,
+    DEFAULT_STOP_PCT,
+    DEFAULT_TAKE_PROFIT_PCT,
+    EventError,
+    EventStrategy,
+    mapping_note,
+    parse_events,
+    preview_frame,
+    small_sample_note,
+)
 from backtester.metrics import Summary, summarize, trades_table
 from backtester.money import (
     DISCLAIMER,
@@ -69,8 +84,24 @@ from backtester.money import (
     money_summary,
     pct,
 )
-from backtester.rules_dsl import EXAMPLE_SPEC, EXAMPLE_TEXT, explain_rule, longest_period
+from backtester.rules_dsl import (
+    EVENT_EXAMPLE_SPEC,
+    EVENT_EXAMPLE_TEXT,
+    EXAMPLE_SPEC,
+    EXAMPLE_TEXT,
+    RuleError,
+    explain_rule,
+    longest_period,
+)
 from backtester.strategies import DoubleSeven, FilteredIBS, RSI2b, RuleStrategy, TurnOfMonth
+
+
+_EXAMPLE_EVENT_CSV = Path(__file__).resolve().parent / "data" / "events" / "elon_musk_100m_views.csv"
+_EXAMPLE_EVENT_NOTE = (
+    "Seven @elonmusk posts over 100 million views, 22 March 2026 through 21 May 2026. "
+    "Coverage is partial: only parts of October 2025 through December 2026 were scanned, "
+    "so this is not every post that crossed the line."
+)
 
 
 st.set_page_config(
@@ -123,14 +154,20 @@ def main() -> None:
         st.sidebar.error("The start date has to be before the end date.")
         st.stop()
 
-    mode = st.sidebar.radio("What to test", ["Built-in rule", "Plain-English rule"])
+    mode = st.sidebar.radio(
+        "What to test",
+        ["Built-in rule", "Plain-English rule", "Event dates"],
+    )
     strategy = _builtin_controls(market) if mode == "Built-in rule" else None
+    event_cfg = _event_sidebar() if mode == "Event dates" else None
     is_etf = _etf_choice(symbol, market)
     sizing = _sizing_controls(market)
 
     tab_one, tab_batch = st.tabs(["One ticker", "Batch"])
     with tab_one:
-        if strategy is not None:
+        if mode == "Event dates":
+            _event_panel(symbol, market, is_etf, start, end, sizing, event_cfg)
+        elif strategy is not None:
             _run_and_show(symbol, market, is_etf, start, end, sizing, strategy, _warmup_for(strategy))
         else:
             _plain_english(symbol, market, is_etf, start, end, sizing)
@@ -178,6 +215,10 @@ def _run_and_show(symbol, market, is_etf, start, end, sizing, strategy: Strategy
 
 
 def _render_results(result, summary: Summary) -> None:
+    if getattr(result, "event_driven", False):
+        note = small_sample_note(summary.trades)
+        if note:
+            st.warning(note)
     if _beginner():
         _render_beginner(result, summary)
         return
@@ -220,7 +261,8 @@ def _render_beginner(result, summary: Summary) -> None:
         "Dips in the green line are the rule losing money; flat stretches are the rule sitting in cash."
     )
     _money_metrics(money)
-    if money.trades < 30:
+    event_sample = bool(getattr(result, "event_driven", False)) and money.trades < 10
+    if money.trades < 30 and not event_sample:
         st.info(
             f"Only {money.trades} closed trades. That is a small sample, so luck could explain a lot of this result."
         )
@@ -371,6 +413,7 @@ def _early_warning(summary: Summary) -> None:
 
 
 def _trades(result, summary: Summary) -> None:
+    _event_log(result)
     st.subheader("Trades")
     if result.unfilled:
         st.caption(
@@ -430,8 +473,17 @@ def _plain_english(symbol, market, is_etf, start, end, sizing) -> None:
     if "rule_text" not in st.session_state:
         st.session_state.rule_text = ""
 
-    clicked_example = st.button("Load an example rule (no API call)")
+    example_cols = st.columns(2)
+    clicked_example = example_cols[0].button("Load an example rule (no API call)", width="stretch")
+    clicked_event = example_cols[1].button("Load an example event rule (no API call)", width="stretch")
     clicked_translate = st.button("Translate with Grok", disabled=not api_key, type="primary")
+    if clicked_event:
+        st.session_state.rule_text = EVENT_EXAMPLE_TEXT
+        st.session_state.parsed_spec = EVENT_EXAMPLE_SPEC
+        st.session_state.parsed_for_text = EVENT_EXAMPLE_TEXT
+        st.session_state.custom_ready = False
+        st.session_state.explanation = None
+        st.session_state.explained_for = None
     if clicked_example:
         st.session_state.rule_text = EXAMPLE_TEXT
         st.session_state.parsed_spec = EXAMPLE_SPEC
@@ -446,6 +498,27 @@ def _plain_english(symbol, market, is_etf, start, end, sizing) -> None:
         height=110,
         placeholder="Buy 2330 when it closes below the lower Bollinger band while above its 200-day average, sell after 3 days or a 5% stop.",
     )
+    st.caption(
+        "An event rule looks like: buy TSLA the day after each event, sell at -8% or +15%. "
+        "The dates come from the box below. Grok does not invent them, and nothing it returns is executed as code."
+    )
+    spec_so_far = st.session_state.get("parsed_spec")
+    event_rule = bool(spec_so_far) and spec_so_far.get("entry_mode") == "events"
+    events = None
+    with st.expander("Event dates (only used when the rule buys on events)", expanded=event_rule):
+        try:
+            events, event_warnings = _event_inputs()
+        except EventError as exc:
+            st.error(str(exc))
+            events = None
+            event_warnings = []
+        for warning in event_warnings:
+            st.warning(warning)
+        if events is None or events.empty:
+            st.caption("Upload a CSV or paste at least one date. An indicator rule does not use this list.")
+        else:
+            st.caption(f"{len(events)} event(s). Times below are UTC and {('Asia/Taipei' if market == 'TW' else 'US/Eastern')}.")
+            st.dataframe(preview_frame(events, market), width="stretch", hide_index=True)
 
     if clicked_translate:
         with st.spinner("Asking Grok for a rule spec…"):
@@ -479,7 +552,13 @@ def _plain_english(symbol, market, is_etf, start, end, sizing) -> None:
         )
     with st.expander("JSON the engine will run"):
         st.json(spec)
-        st.caption("This is data. The checker rejected anything that is not on the indicator list.")
+        if spec.get("entry_mode") == "events":
+            st.caption(
+                "This is data. The checker accepted an event rule: a stop, a take-profit, and a maximum hold. "
+                "It did not accept code, and it did not invent the dates."
+            )
+        else:
+            st.caption("This is data. The checker rejected anything that is not on the indicator list.")
 
     if st.button("Run this rule", type="primary"):
         st.session_state.custom_ready = True
@@ -487,12 +566,22 @@ def _plain_english(symbol, market, is_etf, start, end, sizing) -> None:
         return
 
     try:
-        strategy = RuleStrategy(spec)
-    except Exception as exc:
+        if spec.get("entry_mode") == "events":
+            if events is None or events.empty:
+                st.error(
+                    "This rule buys on events. Upload a CSV or paste dates in the box above, then run it again."
+                )
+                return
+            strategy = EventStrategy.from_spec(spec, events, market)
+            warmup = 0
+        else:
+            strategy = RuleStrategy(spec)
+            warmup = warmup_calendar_days(longest_period(spec))
+    except (EngineError, EventError, RuleError) as exc:
         st.error(f"The checker rejected this rule: {exc}")
         return
     shown = _run_and_show(
-        symbol, market, is_etf, start, end, sizing, strategy, warmup_calendar_days(longest_period(spec))
+        symbol, market, is_etf, start, end, sizing, strategy, warmup
     )
     if shown is None:
         return
@@ -566,6 +655,187 @@ def _explanation(api_key, model, symbol, market, is_etf, start, end, sizing, str
         st.session_state.explained_for = token
     if st.session_state.get("explanation"):
         st.markdown(st.session_state.explanation)
+
+
+def _event_sidebar() -> dict:
+    """Stop, target, and hold for the Event dates mode. The list itself is on the page."""
+    st.sidebar.caption(
+        "One position at a time. A new event is ignored while a trade is open and on the exit session. "
+        f"Defaults: {DEFAULT_STOP_PCT:.0%} stop, {DEFAULT_TAKE_PROFIT_PCT:.0%} take-profit, "
+        f"{DEFAULT_HOLD_SESSIONS} trading days."
+    )
+    stop = st.sidebar.number_input(
+        "Stop-loss (%)",
+        min_value=0.5,
+        max_value=50.0,
+        value=DEFAULT_STOP_PCT * 100,
+        step=0.5,
+        key="event_stop",
+        help="Default 8%. The distance from the entry down to the stop is also 1 R.",
+    )
+    take_profit = st.sidebar.number_input(
+        "Take-profit (%)",
+        min_value=0.0,
+        max_value=200.0,
+        value=DEFAULT_TAKE_PROFIT_PCT * 100,
+        step=0.5,
+        key="event_take_profit",
+        help="Default 15%. Set this to 0 to turn the target off. The maximum hold still closes the trade.",
+    )
+    hold = int(
+        st.sidebar.number_input(
+            "Max hold (trading days)",
+            min_value=1,
+            max_value=252,
+            value=DEFAULT_HOLD_SESSIONS,
+            step=1,
+            key="event_hold",
+            help="Default 20 trading days. A trade cannot stay open longer than this.",
+        )
+    )
+    delay = int(
+        st.sidebar.number_input(
+            "Extra sessions to wait",
+            min_value=0,
+            max_value=20,
+            value=0,
+            step=1,
+            key="event_delay",
+            help="0 buys the first open after the event. 1 waits one more trading session.",
+        )
+    )
+    return {
+        "stop": float(stop) / 100,
+        "take_profit": None if float(take_profit) == 0 else float(take_profit) / 100,
+        "hold": hold,
+        "delay": delay,
+    }
+
+
+def _event_panel(symbol, market, is_etf, start, end, sizing, cfg: dict) -> None:
+    """CSV or pasted dates, then the same engine as every other rule."""
+    st.subheader("Event dates")
+    st.caption(
+        "Buy on dates you supply, instead of a price indicator. "
+        "A CSV of posts is the usual input. This page does not call X. "
+        "To build the CSV from posts, run scripts/fetch_x_events.py yourself. The token stays in that script's environment. This page does not read it."
+    )
+    with st.expander("How a date becomes a trade", expanded=True):
+        st.write(mapping_note(market))
+    try:
+        events, warnings = _event_inputs()
+    except EventError as exc:
+        st.error(str(exc))
+        return
+    for warning in warnings:
+        st.warning(warning)
+    if events.empty:
+        st.info("Upload a CSV or paste at least one date. Nothing runs until then.")
+        return
+    zone = "Asia/Taipei" if market == "TW" else "US/Eastern"
+    st.caption(f"{len(events)} event(s). Times below are UTC and {zone}. The entry session is chosen after the prices load.")
+    st.dataframe(preview_frame(events, market), width="stretch", hide_index=True)
+    try:
+        strategy = EventStrategy(
+            events=events,
+            market=market,
+            stop_pct=cfg["stop"],
+            take_profit_pct=cfg["take_profit"],
+            hold_sessions=cfg["hold"],
+            delay_sessions=cfg["delay"],
+        )
+    except (EngineError, EventError) as exc:
+        st.error(str(exc))
+        return
+    _run_and_show(symbol, market, is_etf, start, end, sizing, strategy, 0)
+
+
+def _event_inputs():
+    """Shared by Event dates mode and a plain-English event rule. Widget keys match, so a paste survives a mode switch."""
+    token = int(st.session_state.get("event_csv_token", 0))
+    if _EXAMPLE_EVENT_CSV.is_file() and st.button(
+        "Load example: Elon Musk posts over 100M views",
+        help=_EXAMPLE_EVENT_NOTE,
+    ):
+        st.session_state["event_csv_bytes"] = _EXAMPLE_EVENT_CSV.read_bytes()
+        st.session_state["event_csv_name"] = _EXAMPLE_EVENT_CSV.name
+        st.session_state["event_text"] = ""
+        st.session_state["event_csv_token"] = token + 1
+        st.rerun()
+    uploaded = st.file_uploader(
+        "CSV of events",
+        type=["csv"],
+        key=f"event_csv_{token}",
+        help="Columns: date (or a timestamp), and optionally label and value. "
+        "A date with no time is midnight UTC. A timestamp with no timezone is UTC. "
+        "See data/events/README.md.",
+    )
+    if uploaded is not None:
+        st.session_state["event_csv_bytes"] = uploaded.getvalue()
+        st.session_state["event_csv_name"] = uploaded.name
+    raw = st.session_state.get("event_csv_bytes")
+    if raw:
+        loaded_name = st.session_state.get("event_csv_name", "the uploaded CSV")
+        st.caption(f"Using {loaded_name}.")
+        if loaded_name == _EXAMPLE_EVENT_CSV.name:
+            st.caption(_EXAMPLE_EVENT_NOTE)
+        if st.button("Remove uploaded CSV", key="event_csv_clear"):
+            st.session_state.pop("event_csv_bytes", None)
+            st.session_state.pop("event_csv_name", None)
+            st.session_state["event_csv_token"] = token + 1
+            st.rerun()
+    pasted = st.text_area(
+        "Or paste dates",
+        key="event_text",
+        height=140,
+        placeholder="2024-06-13T20:15:00Z, example post, 120000000\n2024-07-01",
+        help="One date per line. Optional label and value, separated by commas. "
+        "The same timestamp in the CSV and in this box is kept once.",
+    )
+    csv_text = raw.decode("utf-8-sig", errors="replace") if raw else None
+    return parse_events(csv_text=csv_text, pasted=pasted)
+
+
+def _event_log(result) -> None:
+    """Which events became trades, and which were ignored."""
+    log = getattr(result, "events", None)
+    if log is None or getattr(log, "empty", True):
+        return
+    st.subheader("Events")
+    view = log.copy()
+    if "entry_session" in view.columns:
+        view["entry_session"] = [
+            "" if pd.isna(value) else pd.Timestamp(value).strftime("%Y-%m-%d")
+            for value in view["entry_session"]
+        ]
+    st.dataframe(view, width="stretch", hide_index=True)
+    counts = log["status"].value_counts().to_dict() if "status" in log.columns else {}
+    notes = []
+    if counts.get("ignored_while_open"):
+        notes.append(
+            f"{int(counts['ignored_while_open'])} event(s) were ignored because a position was already open, "
+            "or because that session was the exit."
+        )
+    if counts.get("coalesced"):
+        notes.append(
+            f"{int(counts['coalesced'])} event(s) landed on a session an earlier event had already claimed, "
+            "so only the earliest was kept."
+        )
+    if counts.get("no_session"):
+        notes.append(f"{int(counts['no_session'])} event(s) had no trading session left in this file.")
+    if counts.get("outside_window"):
+        notes.append(f"{int(counts['outside_window'])} event(s) mapped to a session before the test window.")
+    if counts.get("not_filled"):
+        notes.append(f"{int(counts['not_filled'])} event(s) did not become a trade.")
+    for note in notes:
+        st.caption(note)
+    st.download_button(
+        "Download events (CSV)",
+        data=view.to_csv(index=False).encode("utf-8"),
+        file_name=f"{result.ticker}_events.csv",
+        mime="text/csv",
+        key="download_events",
+    )
 
 
 def _builtin_controls(market: str) -> Strategy:
@@ -797,17 +1067,23 @@ def _batch_panel(start, end, sizing: Sizing) -> None:
     )
     spec = st.session_state.get("parsed_spec")
     spec_ready = bool(spec) and st.session_state.get("parsed_for_text") == st.session_state.get("rule_text")
+    spec_is_event = bool(spec_ready and spec.get("entry_mode") == "events")
     use_custom = st.checkbox(
         "Also run the checked plain-English rule"
-        if spec_ready
-        else "Also run the checked plain-English rule (translate or load one on the One ticker tab first)",
+        if spec_ready and not spec_is_event
+        else (
+            "Event rules run on the One ticker tab (each market has its own calendar)"
+            if spec_is_event
+            else "Also run the checked plain-English rule (translate or load one on the One ticker tab first)"
+        ),
         value=False,
-        disabled=not spec_ready,
+        disabled=not spec_ready or spec_is_event,
     )
     run = st.button("Run batch", type="primary")
     if run:
         symbols, rejected = parse_tickers(st.session_state.batch_text)
-        strategies = _batch_strategies(chosen, spec if use_custom and spec_ready else None)
+        custom = spec if use_custom and spec_ready and not spec_is_event else None
+        strategies = _batch_strategies(chosen, custom)
         if not symbols and not rejected:
             st.warning("Paste at least one ticker, or use a preset.")
         elif not strategies:
@@ -930,7 +1206,7 @@ def _batch_strategies(chosen: list[str], spec: dict | None) -> list[Strategy]:
         "T-TOM": TurnOfMonth,
     }
     strategies: list[Strategy] = [built[name]() for name in chosen if name in built]
-    if spec is not None:
+    if spec is not None and spec.get("entry_mode") != "events":
         strategies.append(RuleStrategy(spec))
     return strategies
 
@@ -948,7 +1224,7 @@ def _header() -> None:
         unsafe_allow_html=True,
     )
     st.caption(
-        "A trading rule, tested on history. Grok can turn a sentence into a rule and explain the result. "
+        "A trading rule, or a list of event dates, tested on history. Grok can turn a sentence into a rule and explain the result. "
         "The numbers are a historical backtest, not a prediction and not financial advice. "
         "The Batch tab runs the same rules across a list of names."
     )
