@@ -22,6 +22,9 @@ What happens next depends on the strategy's ``entry_timing``:
 * ``signal_close`` — buy at the signal bar's own close. Turn-of-month uses
   this because the calendar is known ahead of time and the note says to
   buy that close.
+* ``this_open`` — buy at this session's open. Event dates use it: the
+  event list has already named the session, so there is no extra
+  one-day lag and no limit.
 
 Exits are never taken on the entry session. Taiwan settlement in the
 rulebook is explicit about this (entry day is day 0, the earliest exit
@@ -35,14 +38,18 @@ On each later session the engine checks, in this order:
    US: a resting stop. If the low touches it, the fill is the stop price,
    unless the open already gapped through it, in which case the fill is
    the open.
-2. The strategy's own exit (close back above the 5-day average, a 7-day
+2. Take-profit, when the strategy names one. Taiwan: the close, and a
+   wick does not count. US: a resting limit. If the high touches it, the
+   fill is the target, unless the open already gapped through it, in
+   which case the fill is the open.
+3. The strategy's own exit (close back above the 5-day average, a 7-day
    high, day +3 of the new month, ...), filled at that close.
-3. The time stop, filled at that close. "5 sessions after the entry day"
+4. The time stop, filled at that close. "5 sessions after the entry day"
    means the exit bar is five bars after the entry bar, which is how the
    December 2025 script counted (``k - j >= 5``).
 
-A stop on the same bar as another exit wins, because the stop would have
-been the order that was already resting.
+A stop on the same bar as another exit wins, including a take-profit,
+because the stop would have been the order that was already resting.
 
 One position at a time. The session you exit on is not reused as a new
 signal; the next bar is the first one that can signal again.
@@ -134,6 +141,10 @@ class Trade:
     gross_r: float | None
     net_r: float | None
     minimum_commission_applied: bool
+    event_time: str = ""
+    event_label: str = ""
+    event_value: float | None = None
+    target_price: float | None = None
 
     @property
     def closed(self) -> bool:
@@ -155,6 +166,9 @@ class BacktestResult:
     skipped: int
     fill_note: str
     rule_text: str
+    ignored: int = 0
+    event_driven: bool = False
+    events: pd.DataFrame | None = None
 
 
 @dataclass
@@ -175,6 +189,10 @@ class _Open:
     stop_was_armed: bool
     buy_cost: float
     buy_minimum: bool
+    event_time: str = ""
+    event_label: str = ""
+    event_value: float | None = None
+    target_price: float | None = None
 
 
 class Strategy:
@@ -187,9 +205,24 @@ class Strategy:
 
     name: str = "strategy"
     entry_timing: str = "next_open"
+    event_driven: bool = False
 
     def prepare(self, frame: pd.DataFrame) -> pd.DataFrame:
         return frame
+
+    def entry_note(self, frame: pd.DataFrame, signal_index: int) -> dict:
+        """Optional label stored on the trade. Event rules fill this in."""
+        del frame, signal_index
+        return {}
+
+    def profit_target(self, position: _Open) -> float | None:
+        """A take-profit price, or None when the rule has no target."""
+        del position
+        return None
+
+    def finalize(self, trades, trade_start, last_date) -> None:
+        """Hook after the last bar. Event rules label which dates were used."""
+        del trades, trade_start, last_date
 
     def entry_signal(self, frame: pd.DataFrame, i: int) -> bool:
         raise NotImplementedError
@@ -253,6 +286,7 @@ def run_backtest(
     trades: list[Trade] = []
     unfilled = 0
     skipped = 0
+    ignored = 0
     equity_rows: list[dict] = []
 
     window_indexes = [i for i in range(len(prices)) if prices.at[i, "date"] >= start]
@@ -291,7 +325,18 @@ def run_backtest(
 
         # A signal is a close-of-day decision. Skipping the exit bar matches
         # the Lab script, which resumes the search on the bar after the exit.
-        if position is None and pending is None and not exited_today and prices.at[i, "date"] >= start:
+        # Event entries are already a session open, so the same rule ignores
+        # an event on a day a position is open and on the day it exits.
+        in_window = prices.at[i, "date"] >= start
+        if (
+            in_window
+            and strategy.entry_timing == "this_open"
+            and (position is not None or exited_today)
+            and strategy.entry_signal(prices, i)
+        ):
+            ignored += 1
+
+        if position is None and pending is None and not exited_today and in_window:
             if bool(strategy.entry_signal(prices, i)):
                 if strategy.entry_timing == "signal_close":
                     opened = _try_open(
@@ -300,6 +345,22 @@ def run_backtest(
                         i,
                         i,
                         float(prices.at[i, "close"]),
+                        market,
+                        is_etf,
+                        sizing,
+                        cash,
+                    )
+                    if opened is None:
+                        skipped += 1
+                    else:
+                        position, cash = opened
+                elif strategy.entry_timing == "this_open":
+                    opened = _try_open(
+                        prices,
+                        strategy,
+                        i,
+                        i,
+                        float(prices.at[i, "open"]),
                         market,
                         is_etf,
                         sizing,
@@ -321,7 +382,7 @@ def run_backtest(
                 else:
                     unfilled += 1
 
-        if prices.at[i, "date"] >= start:
+        if in_window:
             mark = cash
             if position is not None:
                 mark += position.shares * float(prices.at[i, "close"])
@@ -347,6 +408,8 @@ def run_backtest(
             equity_rows[-1]["strategy"] -= hypothetical_sell
         _record_open(prices, position, last, last_close, market, is_etf, trades)
 
+    strategy.finalize(trades, start, prices.at[last, "date"])
+    event_log = getattr(strategy, "event_log", None)
     equity = pd.DataFrame(equity_rows)
     return BacktestResult(
         ticker=ticker,
@@ -360,6 +423,9 @@ def run_backtest(
         skipped=skipped,
         fill_note=strategy.fill_note(),
         rule_text=strategy.describe(),
+        ignored=ignored,
+        event_driven=bool(getattr(strategy, "event_driven", False)),
+        events=None if event_log is None else event_log.copy(),
     )
 
 
@@ -414,12 +480,35 @@ def _exit_fill(frame, i: int, position: _Open, strategy: Strategy, market: str):
         stopped = _stop_fill(bar, position.stop_price, market)
         if stopped is not None:
             return stopped, "stop"
+    target = strategy.profit_target(position)
+    filled_target = _target_fill(bar, target, market)
+    if filled_target is not None:
+        return filled_target, "take_profit"
     label = strategy.signal_exit(frame, i, position)
     if label:
         return float(bar["close"]), label
     sessions = strategy.time_stop_sessions()
     if sessions is not None and (i - position.entry_index) >= sessions:
         return float(bar["close"]), "time"
+    return None
+
+
+def _target_fill(bar: pd.Series, target: float | None, market: str) -> float | None:
+    """Fill price if the take-profit triggers on this bar, else None.
+
+    Same convention as the stop: Taiwan uses the close, the US can fill
+    during the session. A gap through the target fills at the open.
+    """
+    if target is None or not math.isfinite(target) or target <= 0:
+        return None
+    if market == "TW":
+        if float(bar["close"]) >= target:
+            return float(bar["close"])
+        return None
+    if float(bar["high"]) >= target:
+        if float(bar["open"]) >= target:
+            return float(bar["open"])
+        return float(target)
     return None
 
 
@@ -447,6 +536,7 @@ def _try_open(
     if notional + buy_cost > cash + 1e-6:
         return None
     stop = entry_price - distance if strategy.stops_enabled() else None
+    note = strategy.entry_note(frame, signal_index) or {}
     opened = _Open(
         signal_index=signal_index,
         entry_index=entry_index,
@@ -457,8 +547,24 @@ def _try_open(
         stop_was_armed=strategy.stops_enabled(),
         buy_cost=buy_cost,
         buy_minimum=buy_min,
+        event_time=str(note.get("event_time") or ""),
+        event_label=str(note.get("event_label") or ""),
+        event_value=_event_value(note.get("event_value")),
     )
+    opened.target_price = strategy.profit_target(opened)
     return opened, cash - notional - buy_cost
+
+
+def _event_value(value) -> float | None:
+    if value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
 
 
 def _close_trade(
@@ -510,6 +616,10 @@ def _make_trade(
         gross_r=gross_r,
         net_r=net_r,
         minimum_commission_applied=position.buy_minimum or sell_minimum,
+        event_time=position.event_time,
+        event_label=position.event_label,
+        event_value=position.event_value,
+        target_price=position.target_price,
     )
 
 

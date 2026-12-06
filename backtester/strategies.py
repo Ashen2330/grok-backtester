@@ -588,6 +588,11 @@ class RuleStrategy(Strategy):
 
     def __init__(self, spec: dict):
         self.spec = validate_rule_spec(spec)
+        if self.spec["entry_mode"] == "events":
+            raise EngineError(
+                "This rule buys on events. Add the event list and run it as an event rule. "
+                "An indicator rule cannot do that."
+            )
         self.name = str(self.spec["name"])
 
     @property
@@ -650,6 +655,12 @@ class RuleStrategy(Strategy):
 
     def time_stop_sessions(self) -> int | None:
         return int(self.spec["time_stop_sessions"])
+
+    def profit_target(self, position: _Open) -> float | None:
+        percent = float(self.spec.get("take_profit_percent") or 0)
+        if percent <= 0:
+            return None
+        return float(position.entry_price) * (1.0 + percent)
 
     def limit_price(self, frame, signal_index, market) -> float:
         # Same "no chasing" limit for every plain-English rule: the next

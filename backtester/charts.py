@@ -27,6 +27,7 @@ _EXIT_COLOR = {
     "signal": _BLUE,
     "calendar": _BLUE,
     "stop": _RED,
+    "take_profit": "#1D6A6A",
     "time": _SAND,
     "open": _SAND,
 }
@@ -124,11 +125,12 @@ def price_figure(result: BacktestResult) -> go.Figure:
             )
         )
     _markers(fig, result, "Buy", "entry")
+    _event_markers(fig, result, prices)
     for reason, color in _EXIT_COLOR.items():
         subset = [trade for trade in result.trades if trade.exit_reason == reason and trade.exit_date is not None]
         if not subset:
             continue
-        label = "Still open" if reason == "open" else reason.capitalize()
+        label = {"open": "Still open", "take_profit": "Take profit"}.get(reason, reason.capitalize())
         fig.add_trace(
             go.Scatter(
                 x=[trade.exit_date for trade in subset],
@@ -200,6 +202,55 @@ def win_rate_figure(summary: Summary) -> go.Figure | None:
     _polish(fig, f"Rolling {summary.warning.window}-trade win rate")
     fig.update_yaxes(title="Win rate", tickformat=".0%", gridcolor=_GRID, range=[0, 1])
     return fig
+
+
+def _event_markers(fig: go.Figure, result: BacktestResult, prices: pd.DataFrame) -> None:
+    """Diamonds on the sessions events mapped to. Taken entries are green."""
+    log = getattr(result, "events", None)
+    if log is None or len(log) == 0 or "entry_session" not in getattr(log, "columns", []):
+        return
+    if len(prices) == 0:
+        return
+    lookup = {
+        pd.Timestamp(day).tz_localize(None).normalize(): float(price)
+        for day, price in zip(prices["date"], prices["close"])
+    }
+    xs = []
+    ys = []
+    colors = []
+    texts = []
+    for record in log.itertuples(index=False):
+        raw_day = getattr(record, "entry_session", None)
+        if raw_day is None or pd.isna(raw_day):
+            continue
+        day = pd.Timestamp(raw_day).tz_localize(None).normalize()
+        price = lookup.get(day)
+        if price is None:
+            continue
+        status = str(getattr(record, "status", ""))
+        label = str(getattr(record, "label", "") or "")
+        when = str(getattr(record, "time_local", "") or "")
+        value = getattr(record, "value", None)
+        bits = [bit for bit in (status, when, label) if bit]
+        if value is not None and isinstance(value, (int, float)) and math.isfinite(float(value)):
+            bits.append(f"value {float(value):g}")
+        xs.append(day)
+        ys.append(price)
+        colors.append(_GREEN if status == "taken" else _SAND)
+        texts.append(" · ".join(bits))
+    if not xs:
+        return
+    fig.add_trace(
+        go.Scatter(
+            x=xs,
+            y=ys,
+            mode="markers",
+            name="Event",
+            text=texts,
+            hoverinfo="text",
+            marker=dict(symbol="diamond", size=11, color=colors, line=dict(width=1, color=_INK)),
+        )
+    )
 
 
 def _markers(fig: go.Figure, result: BacktestResult, name: str, side: str) -> None:
