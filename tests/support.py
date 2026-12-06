@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-from backtester.engine import Strategy, Trade
+from backtester.engine import EntryTiming, Strategy, Trade
 
 
 def bars(n: int = 40, start: str = "2020-01-02", price: float = 100.0, step: float = 0.0) -> pd.DataFrame:
@@ -27,16 +27,23 @@ def bars(n: int = 40, start: str = "2020-01-02", price: float = 100.0, step: flo
 class Scripted(Strategy):
     """Fires on one bar, so the engine tests don't depend on an indicator."""
 
-    def __init__(self, signal_at, exit_at=None, stop_pct=0.05, time_stop=None, timing="next_open"):
+    def __init__(
+        self,
+        signal_at,
+        exit_at=None,
+        stop_pct=0.05,
+        time_stop=None,
+        timing: EntryTiming = "next_open",
+    ):
         self.signal_at = signal_at
         self.exit_at = exit_at
         self.stop_pct = stop_pct
         self._time = time_stop
-        self._timing = timing
+        self._timing: EntryTiming = timing
         self.name = "scripted"
 
     @property
-    def entry_timing(self) -> str:  # type: ignore[override]
+    def entry_timing(self) -> EntryTiming:
         return self._timing
 
     def entry_signal(self, frame, i) -> bool:
