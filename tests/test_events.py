@@ -134,19 +134,27 @@ def test_an_offset_or_a_timezone_column_is_not_read_as_utc():
     assert zoned["time_utc"].iloc[0] == same["time_utc"].iloc[0]
 
 
-def test_the_bundled_post_sample_parses_and_the_readme_says_the_scan_is_partial():
-    """The committed file is the real seven-post sample. This only checks that it loads."""
+def test_the_bundled_post_sample_parses_and_the_readme_names_the_gaps():
+    """The committed file is the real 72-post sample. This only checks that it loads."""
     text = (ROOT / "data" / "events" / "elon_musk_100m_views.csv").read_text()
     events, warnings = parse_events(csv_text=text)
     assert warnings == []
-    assert len(events) == 7
-    assert events["time_utc"].iloc[0] == pd.Timestamp("2026-03-22T20:57:08Z")
-    assert events["time_utc"].iloc[-1] == pd.Timestamp("2026-05-21T14:13:32Z")
+    assert len(events) == 72
+    assert events["time_utc"].iloc[0] == pd.Timestamp("2025-01-16T18:16:54Z")
+    assert events["time_utc"].iloc[-1] == pd.Timestamp("2026-10-09T17:03:18Z")
     assert float(events["value"].min()) >= 100_000_000
     readme = (ROOT / "data" / "events" / "README.md").read_text().lower()
-    assert "partial" in readme
-    assert "october 2025" in readme
-    assert "december 2026" in readme
+    assert "11,000" in readme or "11k" in readme
+    assert "1–8 january 2025" in readme or "1-8 january 2025" in readme
+    assert "overnight" in readme
+    wider_text = (ROOT / "data" / "events" / "elon_musk_50m_views.csv").read_text()
+    wider, wider_warnings = parse_events(csv_text=wider_text)
+    assert wider_warnings == []
+    assert len(wider) == 1027
+    assert wider["time_utc"].iloc[0] == pd.Timestamp("2025-01-09T05:03:36Z")
+    assert wider["time_utc"].iloc[-1] == pd.Timestamp("2026-11-11T18:28:46Z")
+    assert float(wider["value"].min()) >= 50_000_000
+    assert "50 million" in readme
 
 
 def test_parser_skips_a_bad_row_and_rejects_a_file_with_no_date_column():

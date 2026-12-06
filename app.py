@@ -96,11 +96,24 @@ from backtester.rules_dsl import (
 from backtester.strategies import DoubleSeven, FilteredIBS, RSI2b, RuleStrategy, TurnOfMonth
 
 
-_EXAMPLE_EVENT_CSV = Path(__file__).resolve().parent / "data" / "events" / "elon_musk_100m_views.csv"
-_EXAMPLE_EVENT_NOTE = (
-    "Seven @elonmusk posts over 100 million views, 22 March 2026 through 21 May 2026. "
-    "Coverage is partial: only parts of October 2025 through December 2026 were scanned, "
-    "so this is not every post that crossed the line."
+_EVENTS_DIR = Path(__file__).resolve().parent / "data" / "events"
+_COVERAGE_NOTE = (
+    "From a scan of about 11,000 original posts, 8 January 2025 through 6 December 2026. "
+    "Small gaps remain: mainly 1–8 January 2025, 31 January–19 February 2025, "
+    "28 February–8 March 2025, and scattered overnight hours."
+)
+_EXAMPLE_EVENT_FILES = (
+    (
+        _EVENTS_DIR / "elon_musk_100m_views.csv",
+        "Load example: Elon Musk posts over 100M views",
+        "72 @elonmusk posts over 100 million views, 16 January 2025 through 9 October 2026. " + _COVERAGE_NOTE,
+    ),
+    (
+        _EVENTS_DIR / "elon_musk_50m_views.csv",
+        "Load example: Elon Musk posts over 50M views",
+        "1,027 @elonmusk posts over 50 million views, 9 January 2025 through 11 November 2026. "
+        "Includes the 100 million posts. " + _COVERAGE_NOTE,
+    ),
 )
 
 
@@ -753,15 +766,13 @@ def _event_panel(symbol, market, is_etf, start, end, sizing, cfg: dict) -> None:
 def _event_inputs():
     """Shared by Event dates mode and a plain-English event rule. Widget keys match, so a paste survives a mode switch."""
     token = int(st.session_state.get("event_csv_token", 0))
-    if _EXAMPLE_EVENT_CSV.is_file() and st.button(
-        "Load example: Elon Musk posts over 100M views",
-        help=_EXAMPLE_EVENT_NOTE,
-    ):
-        st.session_state["event_csv_bytes"] = _EXAMPLE_EVENT_CSV.read_bytes()
-        st.session_state["event_csv_name"] = _EXAMPLE_EVENT_CSV.name
-        st.session_state["event_text"] = ""
-        st.session_state["event_csv_token"] = token + 1
-        st.rerun()
+    for path, label, note in _EXAMPLE_EVENT_FILES:
+        if path.is_file() and st.button(label, help=note, key=f"load_{path.name}"):
+            st.session_state["event_csv_bytes"] = path.read_bytes()
+            st.session_state["event_csv_name"] = path.name
+            st.session_state["event_text"] = ""
+            st.session_state["event_csv_token"] = token + 1
+            st.rerun()
     uploaded = st.file_uploader(
         "CSV of events",
         type=["csv"],
@@ -777,8 +788,9 @@ def _event_inputs():
     if raw:
         loaded_name = st.session_state.get("event_csv_name", "the uploaded CSV")
         st.caption(f"Using {loaded_name}.")
-        if loaded_name == _EXAMPLE_EVENT_CSV.name:
-            st.caption(_EXAMPLE_EVENT_NOTE)
+        for path, _label, note in _EXAMPLE_EVENT_FILES:
+            if loaded_name == path.name:
+                st.caption(note)
         if st.button("Remove uploaded CSV", key="event_csv_clear"):
             st.session_state.pop("event_csv_bytes", None)
             st.session_state.pop("event_csv_name", None)
