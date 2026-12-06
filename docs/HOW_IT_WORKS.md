@@ -8,22 +8,21 @@ The one-sentence version: the page downloads daily prices, a rule says "buy" or 
 
 `app.py` is the Streamlit page. Streamlit is a library that turns a Python script into a website. `streamlit run app.py` is the whole start command, and it is also what Streamlit Community Cloud runs.
 
-The left-hand bar is inputs: ticker, dates, which rule, the stop, and how big the account is. The main area is the result. Changing an input runs the script again from the top. That is why the backtest updates without a separate Run button for the built-in rules.
+The page opens on **What do you want to test?** That block is the first thing on the screen, above the result. It has a box for a rule in ordinary words, a ticker, and buttons for the four built-in rules, for event dates you upload or paste, and for the two Elon post lists (100 million and 50 million views). Typing a sentence and pressing Test this rule, or tapping one of those buttons, runs the test. The result is drawn underneath.
 
-**Beginner and Expert.** The first control in the sidebar is a View switch, and Beginner is the default. Beginner leads with simulated money: "if you had put NT$100,000 (US$10,000 for US names) into this rule on the first day, you'd have about X by the last day, and buy-and-hold would have given Y", a Beat / Lost badge, a two-line account-value chart in currency, and plain metrics (total return, yearly growth, worst drop from a peak, trades that made money, average per trade, time invested). R, profit factor and the early-warning panel move into a collapsed "Advanced numbers" box. Expert is the original view, unchanged. Both views read the same equity curve and buy-and-hold line from the one engine, so there is no second backtester. In Batch, Beginner shows each name's final money against buy-and-hold and the "beat buy-and-hold on N of M" line.
+Dates, fees, the stop or take-profit, starting capital, and the Beginner / Expert switch sit in a collapsed **Advanced settings** section. The defaults are already filled in. Changing one of them runs the same test again. On a phone the choice buttons stack into a list you can tap.
 
-There are two tabs.
+**Beginner and Expert.** Beginner is the default. Beginner leads with simulated money: "if you had put NT$100,000 (US$10,000 for US names) into this rule on the first day, you'd have about X by the last day, and buy-and-hold would have given Y", a Beat / Lost badge, a two-line account-value chart in currency, and plain metrics (total return, yearly growth, worst drop from a peak, trades that made money, average per trade, time invested). R, profit factor and the early-warning panel move into a collapsed "Advanced numbers" box. Expert is the original view, unchanged. Both views read the same equity curve and buy-and-hold line from the one engine, so there is no second backtester. In Batch, Beginner shows each name's final money against buy-and-hold and the "beat buy-and-hold on N of M" line.
 
-**One ticker** is the original page. It has two modes.
-
-- **Built-in rule.** No API key. The four Lab rules.
-- **Plain-English rule.** If there is no key, this tab tells you where to put one, and it can still load an example sentence that never calls Grok. If there is a key, Translate asks Grok for a checklist, you read the checklist in words, and only then do you press Run. After that run, Grok writes a short explanation. The page also says, in its own words, that the result is a historical backtest and not advice.
+**A typed rule.** If there is no key, Test this rule on a new sentence tells you where to put one, and the example buttons still load a sentence that never calls Grok. If there is a key, Test this rule asks Grok for a checklist, shows that checklist in words, and runs it. After that run, Grok writes a short explanation. The page also says, in its own words, that the result is a historical backtest and not advice. Nothing Grok returns is executed as code.
 
 The key is read from the environment variable `XAI_API_KEY` or from Streamlit's secrets under the same name. The code never writes the key into a file, and the error text shown on the page has any `xai-...` token scrubbed out.
 
-**Batch** is the other tab. You paste names, or you press "TW large caps" or "US large caps". Those lists are the large caps of December 2026. A company that used to be large and no longer is does not appear, so the study is kinder than the past really was. The caption on the tab says that. It is called survivorship bias.
+**Built-in rules and event dates.** T-RSI2b, T-D7, T-IBS, and T-TOM run at the Lab defaults and do not need a key. Event dates buys on a CSV or a paste. The Elon buttons load the post lists in this repo. If the ticker is still `0050.TW`, those buttons switch it to `TSLA`. This page does not call X.
 
-You tick one or more of the four Lab rules. If you have already checked a plain-English rule on the One ticker tab, you can tick that too. The dates and the account size are the ones in the sidebar. Each name is simulated as its own account, with the same engine the one-ticker tab uses. There is no second copy of the backtest. A name Yahoo does not know becomes a row that says why, and the run continues. More than 50 names is cut off, so one click cannot ask the free host to download the whole market.
+**Batch** is the expander under the result. You paste names, or you press "TW large caps" or "US large caps". Those lists are the large caps of December 2026. A company that used to be large and no longer is does not appear, so the study is kinder than the past really was. The caption there says that. It is called survivorship bias.
+
+You tick one or more of the four Lab rules. If you have already checked a plain-English rule in the box above, you can tick that too. The dates and the account size are the ones in Advanced settings. Each name is simulated as its own account, with the same engine the one-ticker test uses. There is no second copy of the backtest. A name Yahoo does not know becomes a row that says why, and the run continues. More than 50 names is cut off, so one click cannot ask the free host to download the whole market.
 
 When it finishes you get a table you can sort, a line that says the rule beat buy-and-hold on N of M names, and a pooled row per rule. The pooled row puts every closed trade in one pile and recomputes the win rate, the average R, and the profit factor. A name with three losses counts three times, not once. It is not the growth rate of a single account that held all of them at once, so the pooled row has no CAGR. Two CSV buttons download the table and every trade.
 
@@ -56,7 +55,7 @@ Talks to Yahoo Finance, through the `yfinance` library.
 
 - `2330` and `2330.tw` both become `2330.TW`. `SPY` stays `SPY`. A symbol with a space or a semicolon is rejected before anything is downloaded.
 - Anything ending in `.TW` or `.TWO` is Taiwan. Everything else is treated as US, which is how Yahoo writes US symbols.
-- A Taiwan code that starts with `00` is treated as an ETF, because that is how the TWSE numbers ETFs (0050, 00878). The sidebar can override this. It is a naming convention, not a lookup of the exchange's list, and it can be wrong for an unusual code.
+- A Taiwan code that starts with `00` is treated as an ETF, because that is how the TWSE numbers ETFs (0050, 00878). Advanced settings can override this. It is a naming convention, not a lookup of the exchange's list, and it can be wrong for an unusual code.
 - Prices come back split-adjusted and dividend-adjusted. A stock split does not look like a crash. Dividends are not paid to you as cash inside the test. They are folded into the price. Say that out loud if someone asks about 0050, which pays a large dividend.
 - Empty downloads and unusable rows become a clear error. Rows with a high below the low, or a zero price, are dropped.
 
@@ -198,4 +197,4 @@ pytest
 streamlit run app.py
 ```
 
-`pytest` should finish with every test passing. The page should show a result for `0050.TW` without any key set. The plain-English tab should show the "add an xAI key" note, and Load an example rule should show the bullets without contacting xAI.
+`pytest` should finish with every test passing. Open the page and the first thing is "What do you want to test?". Tap T-RSI2b and the page should show a result for `0050.TW` without any key set. Example rule should show the bullets without contacting xAI. A new sentence, with no key, shows where to add one.

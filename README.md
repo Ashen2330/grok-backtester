@@ -38,7 +38,7 @@ pytest
 streamlit run app.py
 ```
 
-Open the page, leave the ticker on `0050.TW`, and the strict RSI(2) rule runs on about ten years of daily bars. A bare number such as `2330` is read as `2330.TW`. US symbols such as `SPY` are unchanged.
+Open the page. The first thing on it is **What do you want to test?** Type a rule or tap a built-in strategy, Event dates, or an Elon post list. The ticker starts at `0050.TW`. Tap T-RSI2b and the strict RSI(2) rule runs on about ten years of daily bars. A bare number such as `2330` is read as `2330.TW`. US symbols such as `SPY` are unchanged. Elon 100M and Elon 50M load those post lists and, while the ticker is still `0050.TW`, switch it to `TSLA`.
 
 The built-in rules and the Batch tab do not need an API key. To let Grok translate a sentence on your own copy, copy the example secrets file and paste a key from [console.x.ai](https://console.x.ai/):
 
@@ -92,15 +92,15 @@ The early-warning panel is the Lab's 5 December 2026 rule for mean-reversion tra
 
 ## Describe a rule
 
-On a copy without a key, the second tab explains how to add one, and it can still load an example that never calls the API. The example is the sentence from the brief. The checker turns it into the bullets below, and the engine runs those bullets. It does not run code from the model.
+The rule box is the first thing on the page. On a copy without a key, Test this rule on a new sentence explains how to add one, and the example button can still load a sentence that never calls the API. The example is the sentence from the brief. The checker turns it into the bullets below, and the engine runs those bullets. It does not run code from the model.
 
 ![Example rule, checked and explained, with no API key](docs/screenshots/plain-english-example.png)
 
-The sentence names 2330. The run still uses the sidebar ticker. Grok cannot switch it. On this page that produced 27 trades on `0050.TW`, a 48.1% win rate, and −0.03 R per trade. Most of them exited on the 3-session time stop.
+The sentence names 2330. The run still uses the ticker in the box. Grok cannot switch it. On this page that produced 27 trades on `0050.TW`, a 48.1% win rate, and −0.03 R per trade. Most of them exited on the 3-session time stop.
 
 ## Event-driven backtests
 
-Choose **Event dates** next to the built-in rules. Upload a CSV or paste dates. Each date is a buy. The usual fees still come off, the equity chart still has the buy-and-hold line, and the price chart marks the events. A sentence such as "buy TSLA the day after each event, sell at −8% or +15%" goes through the same JSON checker as any other plain-English rule. The checker still rejects anything that is not on its list, and the app still never runs model output as code. The dates come from you. Grok does not invent them, and the app does not call X.
+Tap **Event dates**, **Elon 100M**, or **Elon 50M**. Upload a CSV or paste dates, or use one of those post lists. Each date is a buy. The usual fees still come off, the equity chart still has the buy-and-hold line, and the price chart marks the events. A sentence such as "buy TSLA the day after each event, sell at −8% or +15%" goes through the same JSON checker as any other plain-English rule. The checker still rejects anything that is not on its list, and the app still never runs model output as code. The dates come from you. Grok does not invent them, and the app does not call X.
 
 The first use is buying TSLA after an @elonmusk post clears a view count, then getting out by the stop or the target. [data/events/elon_musk_100m_views.csv](data/events/elon_musk_100m_views.csv) is 72 posts over 100 million views (16 January 2025 through 9 October 2026). [data/events/elon_musk_50m_views.csv](data/events/elon_musk_50m_views.csv) is 1,027 posts over 50 million views (9 January 2025 through 11 November 2026) and includes those 72. Both come from a scan of about 11,000 original posts (8 January 2025 through 6 December 2026). The Event dates page can load either file. The remaining gaps are small: mainly 1–8 January 2025, 31 January–19 February 2025, 28 February–8 March 2025, and scattered overnight hours. `scripts/fetch_x_events.py` can build another CSV. It reads `X_BEARER_TOKEN` from the environment only. Do not commit the token, and do not put it in Streamlit secrets. The deployed app never sees it. The column layout is in [data/events/README.md](data/events/README.md).
 
@@ -135,7 +135,7 @@ python scripts/fetch_x_events.py \
 
 The Batch tab takes a paste of tickers (commas, spaces, or new lines; `2330` still becomes `2330.TW`) or a one-click preset. The presets are today's large caps, so a name that fell out of the list is missing and the study is flattered. The page says that. That is survivorship bias.
 
-You can select any of the four built-in rules, and also the plain-English rule if one has already been checked on the One ticker tab. Dates and account size come from the sidebar. Each name is its own account. A bad name is a row with a message, not a crash. One run stops at 50 names.
+You can select any of the four built-in rules, and also the plain-English rule if one has already been checked in the rule box. Dates and account size come from Advanced settings. Each name is its own account. A bad name is a row with a message, not a crash. One run stops at 50 names.
 
 The table has one row per name and rule: trades, win rate, EV per trade in R, profit factor, both drawdowns, both CAGRs, whether that name beat buy-and-hold, and the early-warning flag. Under it, each rule has a pooled row (every closed trade stacked: count, win rate, EV, profit factor) and a line of the form "beat buy-and-hold on N of M tickers." The pooled row is not one combined account, so it has no CAGR. Both the summary and the full trade list download as CSV.
 
@@ -177,7 +177,7 @@ A plain-language walkthrough of every file, written for someone who does not wri
 
 ## The four rules
 
-Defaults match the Lab. The sidebar can change them.
+Defaults match the Lab. Advanced settings can change them.
 
 **T-RSI2b.** Buy when the close is above the 200-day average and Wilder RSI(2) is below 5. Sell at the first of: the close back above the 5-day average, the Lab stop, or 5 sessions. No profit target. The order is a limit on the next session, at the signal close in Taiwan and 0.5% under it in the US. The threshold was tightened from 10 to 5 on 5 December 2026. The published tests had no stop and a 10-day time limit, so a lower win rate here is expected.
 
@@ -203,7 +203,7 @@ One position at a time. The day you exit is not reused as a new signal.
 
 ## Costs
 
-**Taiwan.** Commission is 0.1425% of the trade on the buy and again on the sell, at least NT$20 per order, rounded to the nearest dollar with halves rounded away from zero. Sell tax is 0.3% for a stock and 0.1% for an ETF. Codes that start with `00` (0050, 0056, 00878) are treated as ETFs. There is no tax on the buy. The sidebar can override the guess.
+**Taiwan.** Commission is 0.1425% of the trade on the buy and again on the sell, at least NT$20 per order, rounded to the nearest dollar with halves rounded away from zero. Sell tax is 0.3% for a stock and 0.1% for an ETF. Codes that start with `00` (0050, 0056, 00878) are treated as ETFs. There is no tax on the buy. Advanced settings can override the guess.
 
 **United States.** 0.08% of the trade per online order, buy and sell. No minimum and no foreign-exchange add-on. The December 2025 Double Seven script also charged 0.05% FX each side. v1 does not.
 
@@ -231,7 +231,7 @@ The Lab compares live trades with an earlier backtest. This screen only has the 
 
 Grok is used for two jobs, and only these two.
 
-1. **Translate.** A sentence goes to the xAI Responses API with a JSON schema. The reply is checked by `rules_dsl.py` before it can run. The checker allows a short list of indicators, comparisons, a stop, a take-profit, and a time stop. It also accepts an event rule: buy the dates you supply, with a percent stop, a percent take-profit, and a maximum hold. It rejects anything else. The page shows the checked rule in words, and you press Run. The default model is `grok-4.7`, which is the model xAI's text docs were recommending when this was written (docs checked December 2026). The box on the AI tab, the `XAI_MODEL` secret, or the environment variable of the same name can change it.
+1. **Translate.** A sentence goes to the xAI Responses API with a JSON schema. The reply is checked by `rules_dsl.py` before it can run. The checker allows a short list of indicators, comparisons, a stop, a take-profit, and a time stop. It also accepts an event rule: buy the dates you supply, with a percent stop, a percent take-profit, and a maximum hold. It rejects anything else. The page shows the checked rule in words and runs it. The default model is `grok-4.7`, which is the model xAI's text docs were recommending when this was written (docs checked December 2026). The model box in Advanced settings, the `XAI_MODEL` secret, or the environment variable of the same name can change it.
 2. **Explain.** After a plain-English rule has run, a second call describes the numbers in ordinary language. The prompt tells it to use only the numbers it was given, and to open with "This is a historical backtest, not financial advice." The page prints that sentence itself as well.
 
 The model never chooses the ticker that gets downloaded, and the app never calls `eval` or `exec` on anything it returns. The tests include a fake xAI client, so they do not need a key, and they include a scan that fails if any module in `backtester/` starts calling `eval` or `exec`.
@@ -267,7 +267,7 @@ XAI_API_KEY = "xai-your-key-here"
 XAI_MODEL = "grok-4.7"
 ```
 
-5. Deploy. The live demo at [grok-backtester.streamlit.app](https://grok-backtester.streamlit.app/) was set up this way, with the key saved in the app's secrets. The built-in rules work before the secret is saved. The plain-English tab shows where to put the key until it is there. Do not put the key in the repo. `.streamlit/secrets.toml` is gitignored. Only `.streamlit/secrets.toml.example` is committed, and its value is the placeholder `xai-REPLACE_ME`.
+5. Deploy. The live demo at [grok-backtester.streamlit.app](https://grok-backtester.streamlit.app/) was set up this way, with the key saved in the app's secrets. The built-in rules work before the secret is saved. The rule box explains where to put the key when a new sentence needs one. Do not put the key in the repo. `.streamlit/secrets.toml` is gitignored. Only `.streamlit/secrets.toml.example` is committed, and its value is the placeholder `xai-REPLACE_ME`.
 
 ## License
 

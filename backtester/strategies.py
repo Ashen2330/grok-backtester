@@ -7,11 +7,11 @@ walking, the fills, and the fees. Nothing here looks at a future bar.
 T-D7 and T-IBS were not adopted Lab theories on 2026-12-05. Their entry
 and exit come from the large-cap backtest note of that date (the same
 rules as ``bt_d7ibs.py``). The stop and the 5-session time stop are the
-Lab defaults, and the sidebar can turn them off to match the published
+Lab defaults, and Advanced settings can turn them off to match the published
 "no stop" variant.
 
 T-TOM's 200-day filter is a v1 addition. The theory note does not have
-it. It is on by default because the brief asked for it, and the sidebar
+it. It is on by default because the brief asked for it, and Advanced settings
 can turn it off.
 """
 

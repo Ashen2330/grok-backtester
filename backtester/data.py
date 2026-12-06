@@ -76,7 +76,7 @@ def is_tw_etf(ticker: str) -> bool:
 
     TWSE and TPEx ETF codes start with ``00``. A normal stock code does
     not (2330, 2317). This is a convention, not a lookup table, and the
-    sidebar can override it when it is wrong.
+    page can override it when it is wrong.
     """
     symbol = normalize_ticker(ticker)
     if detect_market(symbol) != "TW":
