@@ -25,7 +25,7 @@ Indicators you can name: close, open, high, low, sma, rsi, atr, ibs,
 bb_lower, bb_upper, bb_mid, highest_high, lowest_low, highest_close,
 lowest_close, avg_range, prior_high, prior_low, prior_close, and number.
 
-``mentioned_ticker`` is displayed only. The sidebar chooses the symbol
+``mentioned_ticker`` is displayed only. The ticker box chooses the symbol
 that is actually downloaded. The model cannot change it.
 """
 
@@ -207,7 +207,7 @@ RULE_JSON_SCHEMA: dict = {
 }
 
 
-# The sentence from the brief, so the AI tab can show the checker without a key.
+# The sentence from the brief, so the page can show the checker without a key.
 EXAMPLE_TEXT = (
     "Buy 2330 when it closes below the lower Bollinger band while above its "
     "200-day average, sell after 3 days or a 5% stop."

@@ -10,7 +10,7 @@ module and never sent anywhere except ``https://api.x.ai/v1``.
 The model id defaults to ``grok-4.7``, which is the model xAI's own docs
 were recommending for text when this app was written (docs checked
 2026-12). Override it with the secret or environment variable
-``XAI_MODEL``, or with the box on the AI tab.
+``XAI_MODEL``, or with the model box in Advanced settings.
 
 Structured output (a JSON schema on the Responses API) is how the
 translation is requested. The reply is still parsed and checked by
@@ -94,7 +94,7 @@ class AIError(Exception):
 
 
 def get_api_key() -> str | None:
-    """The xAI key, or None when the AI tab should stay in its explanation-only state.
+    """The xAI key, or None when a typed rule should stay in its explanation-only state.
 
     Environment wins over Streamlit secrets so a local shell can override
     a file. A placeholder such as ``xai-REPLACE_ME`` counts as missing.

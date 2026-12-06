@@ -1,15 +1,22 @@
 """grok-backtester, the page.
 
+The page opens on "What do you want to test?": a plain-English rule box,
+a ticker, and one tap for a built-in rule, your own event dates, or an
+Elon post preset. The result is drawn under that step. Dates, fees, the
+stop or take-profit, and starting capital sit in a collapsed expander.
+Their defaults are already filled in.
+
 Four paths share one engine:
 
-* One ticker, built-in rule. Pick T-RSI2b, T-D7, T-IBS, or T-TOM, edit the
-  Lab's numbers in the sidebar, and the backtest runs. No API key.
+* One ticker, built-in rule. Tap T-RSI2b, T-D7, T-IBS, or T-TOM. The Lab
+  numbers can be edited in Advanced settings. No API key.
 * One ticker, plain English. Grok turns a sentence into a JSON spec, the
   checker in ``rules_dsl`` accepts or rejects it, and you see the rule in
-  words before it runs. With no key, this path explains how to add one and
-  can still run a built-in example that never calls the API. A sentence
-  about events uses the same checker. The dates still come from you.
-* One ticker, event dates. A CSV or a paste of timestamps is the buy
+  words. Test this rule runs that checked spec. With no key, this path
+  explains how to add one and can still run a built-in example that never
+  calls the API. A sentence about events uses the same checker. The dates
+  still come from you.
+* One ticker, event dates. A CSV, a paste, or an Elon preset is the buy
   signal. The app does not call X.
 * Batch. The same engine, once per name, for a pasted list or a large-cap
   preset. A bad name is a row with a message.
@@ -121,7 +128,23 @@ st.set_page_config(
     page_title="grok-backtester",
     page_icon="📈",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
+)
+
+_NO_KEY = (
+    "Add an xAI key to turn a new sentence into a rule. "
+    "The strategy buttons, the event lists, and the example buttons already work without one.\n\n"
+    "Locally: set the environment variable `XAI_API_KEY`, or copy "
+    "`.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and paste the key.\n\n"
+    "On Streamlit Community Cloud: open the app's Settings → Secrets and add a line "
+    '`XAI_API_KEY = "xai-..."` (and optionally `XAI_MODEL = "grok-4.7"`).'
+)
+
+_BUILTINS = (
+    ("T-RSI2b", "Close above the 200-day average and RSI(2) below 5."),
+    ("T-D7", "Double Seven: lowest close of 7 days, while above the long average."),
+    ("T-IBS", "Filtered IBS: close in the bottom of the day's range."),
+    ("T-TOM", "Turn of the month."),
 )
 
 
@@ -136,62 +159,300 @@ def load_bars(ticker: str, start_iso: str, end_iso: str) -> pd.DataFrame:
 
 
 def _beginner() -> bool:
-    """Beginner is the default. The switch is the first control in the sidebar."""
+    """Beginner is the default. The switch is inside Advanced settings."""
     return st.session_state.get("view_mode", "Beginner") == "Beginner"
+
+
+def _load_event_file(path: Path) -> None:
+    """Remember a CSV for the event widgets. Called before those widgets are built."""
+    token = int(st.session_state.get("event_csv_token", 0))
+    st.session_state["event_csv_bytes"] = path.read_bytes()
+    st.session_state["event_csv_name"] = path.name
+    st.session_state["event_text"] = ""
+    st.session_state["event_csv_token"] = token + 1
+
+
+def _remember_event_file(filename: str) -> None:
+    """Load a bundled CSV without leaving the test that is already selected."""
+    path = _EVENTS_DIR / filename
+    if path.is_file():
+        _load_event_file(path)
+
+
+def _clear_event_file() -> None:
+    token = int(st.session_state.get("event_csv_token", 0))
+    st.session_state.pop("event_csv_bytes", None)
+    st.session_state.pop("event_csv_name", None)
+    st.session_state["event_csv_token"] = token + 1
+
+
+def _use_example(kind: str) -> None:
+    """Fill the rule box with a sentence the checker already accepts. No API call."""
+    if kind == "event":
+        text, spec = EVENT_EXAMPLE_TEXT, EVENT_EXAMPLE_SPEC
+    else:
+        text, spec = EXAMPLE_TEXT, EXAMPLE_SPEC
+    st.session_state.rule_text = text
+    st.session_state.parsed_spec = spec
+    st.session_state.parsed_for_text = text
+    st.session_state.explanation = None
+    st.session_state.explained_for = None
+    st.session_state.active_test = "plain"
+    st.session_state.plain_force = False
+    st.session_state.elon_set_ticker = False
+
+
+def _pick_plain() -> None:
+    st.session_state.active_test = "plain"
+    st.session_state.plain_force = True
+    st.session_state.elon_set_ticker = False
+
+
+def _pick_builtin(name: str) -> None:
+    st.session_state.active_test = "builtin"
+    st.session_state.builtin_choice = name
+    st.session_state.elon_set_ticker = False
+
+
+def _pick_events() -> None:
+    """Own dates. A preset file loaded earlier is cleared so the box starts empty."""
+    previous = st.session_state.get("event_source")
+    st.session_state.active_test = "events"
+    st.session_state.event_source = "custom"
+    st.session_state.elon_set_ticker = False
+    st.session_state.event_file_missing = ""
+    if previous in {"elon100", "elon50"}:
+        _clear_event_file()
+
+
+def _pick_elon(source: str, filename: str) -> None:
+    """One tap: load that post list, and use TSLA when the ticker is still the default."""
+    path = _EVENTS_DIR / filename
+    if path.is_file():
+        _load_event_file(path)
+        st.session_state.event_file_missing = ""
+    else:
+        st.session_state.event_file_missing = filename
+    st.session_state.active_test = "events"
+    st.session_state.event_source = source
+    current = str(st.session_state.get("ticker_input", "0050.TW")).strip().upper()
+    if current in {"", "0050.TW", "0050"}:
+        st.session_state.ticker_input = "TSLA"
+        st.session_state.elon_set_ticker = True
+    else:
+        st.session_state.elon_set_ticker = False
+
+
+def _tap(col, label: str, key: str, help_text: str, selected: bool, callback, args: tuple = ()) -> None:
+    col.button(
+        label,
+        help=help_text,
+        width="stretch",
+        key=key,
+        type="primary" if selected else "secondary",
+        wrap=True,
+        on_click=callback,
+        args=args,
+    )
 
 
 def main() -> None:
     _css()
-    st.sidebar.radio(
-        "View",
-        ["Beginner", "Expert"],
-        index=0,
-        horizontal=True,
-        key="view_mode",
-        help="Beginner shows simulated money: what your account would have grown to. "
-        "Expert shows R-multiples, profit factor and the early-warning panel.",
-    )
-    _header()
-    try:
-        symbol = normalize_ticker(st.sidebar.text_input("Ticker", value="0050.TW"))
-    except DataError as exc:
-        st.sidebar.error(str(exc))
+    symbol = _start_step()
+    if symbol is None:
         st.stop()
     market = detect_market(symbol)
-    st.sidebar.caption(f"Using {symbol} · {'Taiwan' if market == 'TW' else 'United States'}")
-
-    today = date.today()
-    start = st.sidebar.date_input("Start", value=today - timedelta(days=365 * 10))
-    end = st.sidebar.date_input("End", value=today)
-    if start >= end:
-        st.sidebar.error("The start date has to be before the end date.")
-        st.stop()
-
-    mode = st.sidebar.radio(
-        "What to test",
-        ["Built-in rule", "Plain-English rule", "Event dates"],
-    )
-    strategy = _builtin_controls(market) if mode == "Built-in rule" else None
-    event_cfg = _event_sidebar() if mode == "Event dates" else None
-    is_etf = _etf_choice(symbol, market)
-    sizing = _sizing_controls(market)
-
-    tab_one, tab_batch = st.tabs(["One ticker", "Batch"])
-    with tab_one:
-        if mode == "Event dates":
-            _event_panel(symbol, market, is_etf, start, end, sizing, event_cfg)
-        elif strategy is not None:
-            _run_and_show(symbol, market, is_etf, start, end, sizing, strategy, _warmup_for(strategy))
-        else:
-            _plain_english(symbol, market, is_etf, start, end, sizing)
-    with tab_batch:
-        _batch_panel(start, end, sizing)
-
+    start, end, sizing, is_etf, strategy, event_cfg, model = _advanced(symbol, market)
+    if start is None or end is None or start >= end:
+        st.error("The start date has to be before the end date.")
+    else:
+        _show_active(symbol, market, is_etf, start, end, sizing, strategy, event_cfg, model)
+        with st.expander("Batch: test many tickers"):
+            _batch_panel(start, end, sizing)
     st.divider()
     st.caption(
         "grok-backtester · MIT License · Copyright 2026 Ashen2330 · "
         "Built with Grok · Historical backtest, not financial advice · Prices from Yahoo Finance"
     )
+
+
+def _start_step() -> str | None:
+    """The first block on the page. Returns the normalized ticker, or None."""
+    active = st.session_state.get("active_test")
+    source = st.session_state.get("event_source")
+    builtin = st.session_state.get("builtin_choice")
+    if "ticker_input" not in st.session_state:
+        st.session_state.ticker_input = "0050.TW"
+    if "rule_text" not in st.session_state:
+        st.session_state.rule_text = ""
+
+    with st.container(border=True):
+        st.markdown('<h1 class="ask">What do you want to test?</h1>', unsafe_allow_html=True)
+        st.caption(
+            "Type a rule and a ticker, or tap a starting point. "
+            "It runs right away, and the result shows up below. "
+            "A typed rule is checked as data. Nothing the model returns is executed as code."
+        )
+        st.text_area(
+            "Rule",
+            key="rule_text",
+            height=110,
+            placeholder="Buy TSLA when RSI(2) < 10, sell when it closes above the 5-day average",
+        )
+        ticker_col, run_col = st.columns([2, 1], vertical_alignment="bottom")
+        with ticker_col:
+            raw = st.text_input("Ticker", key="ticker_input")
+        with run_col:
+            _tap(
+                run_col,
+                "Test this rule",
+                "test_rule",
+                "Check the sentence, then run it on this ticker.",
+                active in (None, "plain"),
+                _pick_plain,
+            )
+        symbol = None
+        try:
+            symbol = normalize_ticker(raw)
+        except DataError as exc:
+            st.error(str(exc))
+        if symbol is not None:
+            where = "Taiwan" if detect_market(symbol) == "TW" else "United States"
+            st.caption(f"Using {symbol} · {where}")
+            if (
+                st.session_state.get("elon_set_ticker")
+                and symbol == "TSLA"
+                and active == "events"
+                and source in {"elon100", "elon50"}
+            ):
+                st.caption(
+                    "Ticker set to TSLA, the usual name for these posts. "
+                    "Change it above to test another symbol."
+                )
+
+        st.caption("Built-in strategies")
+        builtin_cols = st.columns(4)
+        for col, (name, help_text) in zip(builtin_cols, _BUILTINS):
+            _tap(
+                col,
+                name,
+                f"pick_{name}",
+                help_text,
+                active == "builtin" and builtin == name,
+                _pick_builtin,
+                (name,),
+            )
+
+        st.caption("Event dates — upload, paste, or an Elon preset")
+        event_cols = st.columns(3)
+        _tap(
+            event_cols[0],
+            "Event dates",
+            "pick_events",
+            "Upload a CSV or paste dates. This page does not call X.",
+            active == "events" and source == "custom",
+            _pick_events,
+        )
+        for col, source_id, (path, _label, note) in zip(
+            event_cols[1:],
+            ("elon100", "elon50"),
+            _EXAMPLE_EVENT_FILES,
+        ):
+            _tap(
+                col,
+                "Elon 100M" if source_id == "elon100" else "Elon 50M",
+                f"pick_{source_id}",
+                note,
+                active == "events" and source == source_id,
+                _pick_elon,
+                (source_id, path.name),
+            )
+
+        st.caption("Examples the checker already accepts. No API call.")
+        example_cols = st.columns(2)
+        _tap(
+            example_cols[0],
+            "Example rule",
+            "load_example_rule",
+            EXAMPLE_TEXT,
+            False,
+            _use_example,
+            ("price",),
+        )
+        _tap(
+            example_cols[1],
+            "Example event rule",
+            "load_example_event",
+            EVENT_EXAMPLE_TEXT,
+            False,
+            _use_example,
+            ("event",),
+        )
+    return symbol
+
+
+def _advanced(symbol: str, market: str):
+    """Fees, dates, stops, and capital. The widgets exist while the expander is closed."""
+    with st.expander("Advanced settings"):
+        st.caption(
+            "Dates, fees, stop or take-profit, and starting capital. "
+            "Beginner is the simulated-money view. Defaults are already set."
+        )
+        st.radio(
+            "View",
+            ["Beginner", "Expert"],
+            index=0,
+            horizontal=True,
+            key="view_mode",
+            help="Beginner shows simulated money: what your account would have grown to. "
+            "Expert shows R-multiples, profit factor and the early-warning panel.",
+        )
+        today = date.today()
+        start = st.date_input("Start", value=today - timedelta(days=365 * 10), key="start_date")
+        end = st.date_input("End", value=today, key="end_date")
+        sizing = _sizing_controls(market, st)
+        is_etf = _etf_choice(symbol, market, st)
+        strategy = None
+        event_cfg = None
+        if st.session_state.get("active_test") == "builtin":
+            st.markdown("**Rule numbers**")
+            try:
+                strategy = _builtin_controls(market, st)
+            except EngineError as exc:
+                st.error(str(exc))
+        if st.session_state.get("active_test") == "events":
+            st.markdown("**Stop, take-profit, and hold**")
+            st.caption(
+                "Used by Event dates and the Elon presets. "
+                "A typed event rule uses the stop and target named in the sentence."
+            )
+            event_cfg = _event_controls(st)
+        if "xai_model" not in st.session_state:
+            st.session_state.xai_model = get_model()
+        model = st.text_input(
+            "Model",
+            key="xai_model",
+            help="xAI's docs recommended grok-4.7 for text when this app was written. The id is yours to change.",
+        )
+    return start, end, sizing, is_etf, strategy, event_cfg, model
+
+
+def _show_active(symbol, market, is_etf, start, end, sizing, strategy, event_cfg, model) -> None:
+    active = st.session_state.get("active_test")
+    if active == "builtin":
+        if strategy is None:
+            return
+        _run_and_show(symbol, market, is_etf, start, end, sizing, strategy, _warmup_for(strategy))
+        return
+    if active == "events":
+        if event_cfg is None:
+            return
+        _event_panel(symbol, market, is_etf, start, end, sizing, event_cfg)
+        return
+    if active == "plain":
+        _plain_english(symbol, market, is_etf, start, end, sizing, model)
+        return
+    st.caption("Nothing running yet. Type a rule or tap one of the choices above.")
 
 
 def _run_and_show(symbol, market, is_etf, start, end, sizing, strategy: Strategy, warmup_days: int) -> None:
@@ -459,100 +720,32 @@ def _trades(result, summary: Summary) -> None:
     )
 
 
-def _plain_english(symbol, market, is_etf, start, end, sizing) -> None:
-    """The AI tab. The example path never calls the API. Translation does, and only with a key."""
+def _plain_english(symbol, market, is_etf, start, end, sizing, model) -> None:
+    """Run the sentence in the rule box. The example path never calls the API."""
     api_key = get_api_key()
-    st.subheader("Describe a rule")
-    if api_key:
-        st.caption(
-            "Grok turns the sentence into a JSON spec. The checker accepts it or sends it back. "
-            "You will see the rule in words before it runs. Nothing the model writes is executed as code."
-        )
-    else:
-        st.info(
-            "Add an xAI key to turn a sentence into a rule. Built-in rules on the other tab already work without one.\n\n"
-            "Locally: set the environment variable `XAI_API_KEY`, or copy "
-            "`.streamlit/secrets.toml.example` to `.streamlit/secrets.toml` and paste the key.\n\n"
-            "On Streamlit Community Cloud: open the app's Settings → Secrets and add a line "
-            '`XAI_API_KEY = "xai-..."` (and optionally `XAI_MODEL = "grok-4.7"`).'
-        )
-    if "xai_model" not in st.session_state:
-        st.session_state.xai_model = get_model()
-    model = st.text_input(
-        "Model",
-        key="xai_model",
-        help="xAI's docs recommended grok-4.7 for text when this app was written. The id is yours to change.",
+    raw = st.session_state.get("rule_text") or ""
+    text = raw.strip()
+    submit = bool(st.session_state.get("plain_force"))
+    if submit:
+        st.session_state.plain_force = False
+    if not text:
+        st.info("Type a rule in the box above, then press Test this rule. Or tap a strategy.")
+        return
+    already = (
+        st.session_state.get("parsed_spec") is not None
+        and st.session_state.get("parsed_for_text") == raw
     )
-    if "rule_text" not in st.session_state:
-        st.session_state.rule_text = ""
-
-    example_cols = st.columns(2)
-    clicked_example = example_cols[0].button("Load an example rule (no API call)", width="stretch")
-    clicked_event = example_cols[1].button("Load an example event rule (no API call)", width="stretch")
-    clicked_translate = st.button("Translate with Grok", disabled=not api_key, type="primary")
-    if clicked_event:
-        st.session_state.rule_text = EVENT_EXAMPLE_TEXT
-        st.session_state.parsed_spec = EVENT_EXAMPLE_SPEC
-        st.session_state.parsed_for_text = EVENT_EXAMPLE_TEXT
-        st.session_state.custom_ready = False
-        st.session_state.explanation = None
-        st.session_state.explained_for = None
-    if clicked_example:
-        st.session_state.rule_text = EXAMPLE_TEXT
-        st.session_state.parsed_spec = EXAMPLE_SPEC
-        st.session_state.parsed_for_text = EXAMPLE_TEXT
-        st.session_state.custom_ready = False
-        st.session_state.explanation = None
-        st.session_state.explained_for = None
-
-    st.text_area(
-        "Rule",
-        key="rule_text",
-        height=110,
-        placeholder="Buy 2330 when it closes below the lower Bollinger band while above its 200-day average, sell after 3 days or a 5% stop.",
-    )
-    st.caption(
-        "An event rule looks like: buy TSLA the day after each event, sell at -8% or +15%. "
-        "The dates come from the box below. Grok does not invent them, and nothing it returns is executed as code."
-    )
-    spec_so_far = st.session_state.get("parsed_spec")
-    event_rule = bool(spec_so_far) and spec_so_far.get("entry_mode") == "events"
-    events = None
-    with st.expander("Event dates (only used when the rule buys on events)", expanded=event_rule):
-        try:
-            events, event_warnings = _event_inputs()
-        except EventError as exc:
-            st.error(str(exc))
-            events = None
-            event_warnings = []
-        for warning in event_warnings:
-            st.warning(warning)
-        if events is None or events.empty:
-            st.caption("Upload a CSV or paste at least one date. An indicator rule does not use this list.")
-        else:
-            st.caption(f"{len(events)} event(s). Times below are UTC and {('Asia/Taipei' if market == 'TW' else 'US/Eastern')}.")
-            st.dataframe(preview_frame(events, market), width="stretch", hide_index=True)
-
-    if clicked_translate:
-        with st.spinner("Asking Grok for a rule spec…"):
-            try:
-                spec = translate_rule(st.session_state.rule_text, model=model.strip() or get_model(), api_key=api_key)
-            except AIError as exc:
-                st.error(str(exc))
-                spec = None
-        if spec is not None:
-            st.session_state.parsed_spec = spec
-            st.session_state.parsed_for_text = st.session_state.rule_text
-            st.session_state.custom_ready = False
-            st.session_state.explanation = None
-            st.session_state.explained_for = None
-
+    if submit and not already:
+        if not _store_spec(raw, text, api_key, model):
+            return
     spec = st.session_state.get("parsed_spec")
-    if spec is None or st.session_state.get("parsed_for_text") != st.session_state.get("rule_text"):
-        st.caption("Translate a sentence, or load the example. The backtest does not start until you run the checked rule.")
+    if spec is None or st.session_state.get("parsed_for_text") != raw:
+        if not submit:
+            st.caption("Press Test this rule to run this sentence.")
         return
 
     st.markdown("**What will actually run**")
+    st.caption("The checker accepted this as data. Nothing in it is executed as code.")
     _show_rule(explain_rule(spec))
     if spec.get("summary"):
         st.caption("Grok's restatement")
@@ -560,8 +753,8 @@ def _plain_english(symbol, market, is_etf, start, end, sizing) -> None:
     mentioned = spec.get("mentioned_ticker") or ""
     if mentioned and mentioned != symbol:
         st.warning(
-            f"The sentence mentions {mentioned}. This run uses the sidebar ticker {symbol}. "
-            "Change the sidebar if you want the other symbol. The model cannot switch it."
+            f"The sentence mentions {mentioned}. This run uses the ticker {symbol}. "
+            "Change the ticker above if you want the other symbol. The model cannot switch it."
         )
     with st.expander("JSON the engine will run"):
         st.json(spec)
@@ -573,18 +766,29 @@ def _plain_english(symbol, market, is_etf, start, end, sizing) -> None:
         else:
             st.caption("This is data. The checker rejected anything that is not on the indicator list.")
 
-    if st.button("Run this rule", type="primary"):
-        st.session_state.custom_ready = True
-    if not st.session_state.get("custom_ready"):
-        return
+    events = None
+    if spec.get("entry_mode") == "events":
+        st.markdown("**Event dates this rule will buy**")
+        st.caption(
+            "The sentence does not include the dates. Upload, paste, or use a post list. "
+            "Grok does not invent them. The stop and target are the ones in the sentence."
+        )
+        try:
+            events, event_warnings = _event_inputs(show_examples=True)
+        except EventError as exc:
+            st.error(str(exc))
+            return
+        for warning in event_warnings:
+            st.warning(warning)
+        if events is None or events.empty:
+            st.error("This rule buys on events. Upload a CSV or paste dates above, then it runs.")
+            return
+        zone = "Asia/Taipei" if market == "TW" else "US/Eastern"
+        st.caption(f"{len(events)} event(s). Times below are UTC and {zone}.")
+        st.dataframe(preview_frame(events, market), width="stretch", hide_index=True)
 
     try:
         if spec.get("entry_mode") == "events":
-            if events is None or events.empty:
-                st.error(
-                    "This rule buys on events. Upload a CSV or paste dates in the box above, then run it again."
-                )
-                return
             strategy = EventStrategy.from_spec(spec, events, market)
             warmup = 0
         else:
@@ -600,6 +804,29 @@ def _plain_english(symbol, market, is_etf, start, end, sizing) -> None:
         return
     result, summary = shown
     _explanation(api_key, model, symbol, market, is_etf, start, end, sizing, strategy, summary, result)
+
+
+def _store_spec(raw: str, text: str, api_key, model) -> bool:
+    """Turn the sentence into a checked spec. Returns False when there is nothing to run."""
+    if text == EXAMPLE_TEXT:
+        spec = EXAMPLE_SPEC
+    elif text == EVENT_EXAMPLE_TEXT:
+        spec = EVENT_EXAMPLE_SPEC
+    elif not api_key:
+        st.info(_NO_KEY)
+        return False
+    else:
+        with st.spinner("Asking Grok for a rule spec…"):
+            try:
+                spec = translate_rule(text, model=(model or "").strip() or get_model(), api_key=api_key)
+            except AIError as exc:
+                st.error(str(exc))
+                return False
+    st.session_state.parsed_spec = spec
+    st.session_state.parsed_for_text = raw
+    st.session_state.explanation = None
+    st.session_state.explained_for = None
+    return True
 
 
 def _explanation(api_key, model, symbol, market, is_etf, start, end, sizing, strategy, summary, result) -> None:
@@ -670,14 +897,14 @@ def _explanation(api_key, model, symbol, market, is_etf, start, end, sizing, str
         st.markdown(st.session_state.explanation)
 
 
-def _event_sidebar() -> dict:
-    """Stop, target, and hold for the Event dates mode. The list itself is on the page."""
-    st.sidebar.caption(
+def _event_controls(ui) -> dict:
+    """Stop, target, and hold for Event dates and the Elon presets."""
+    ui.caption(
         "One position at a time. A new event is ignored while a trade is open and on the exit session. "
         f"Defaults: {DEFAULT_STOP_PCT:.0%} stop, {DEFAULT_TAKE_PROFIT_PCT:.0%} take-profit, "
         f"{DEFAULT_HOLD_SESSIONS} trading days."
     )
-    stop = st.sidebar.number_input(
+    stop = ui.number_input(
         "Stop-loss (%)",
         min_value=0.5,
         max_value=50.0,
@@ -686,7 +913,7 @@ def _event_sidebar() -> dict:
         key="event_stop",
         help="Default 8%. The distance from the entry down to the stop is also 1 R.",
     )
-    take_profit = st.sidebar.number_input(
+    take_profit = ui.number_input(
         "Take-profit (%)",
         min_value=0.0,
         max_value=200.0,
@@ -696,7 +923,7 @@ def _event_sidebar() -> dict:
         help="Default 15%. Set this to 0 to turn the target off. The maximum hold still closes the trade.",
     )
     hold = int(
-        st.sidebar.number_input(
+        ui.number_input(
             "Max hold (trading days)",
             min_value=1,
             max_value=252,
@@ -707,7 +934,7 @@ def _event_sidebar() -> dict:
         )
     )
     delay = int(
-        st.sidebar.number_input(
+        ui.number_input(
             "Extra sessions to wait",
             min_value=0,
             max_value=20,
@@ -725,21 +952,43 @@ def _event_sidebar() -> dict:
     }
 
 
+def _loaded_event_note() -> str | None:
+    name = st.session_state.get("event_csv_name")
+    for path, _label, note in _EXAMPLE_EVENT_FILES:
+        if name == path.name:
+            return note
+    return None
+
+
 def _event_panel(symbol, market, is_etf, start, end, sizing, cfg: dict) -> None:
-    """CSV or pasted dates, then the same engine as every other rule."""
-    st.subheader("Event dates")
-    st.caption(
-        "Buy on dates you supply, instead of a price indicator. "
-        "A CSV of posts is the usual input. This page does not call X. "
-        "To build the CSV from posts, run scripts/fetch_x_events.py yourself. The token stays in that script's environment. This page does not read it."
-    )
-    with st.expander("How a date becomes a trade", expanded=True):
-        st.write(mapping_note(market))
-    try:
-        events, warnings = _event_inputs()
-    except EventError as exc:
-        st.error(str(exc))
+    """CSV, pasted dates, or an Elon preset, then the same engine as every other rule."""
+    missing = st.session_state.get("event_file_missing")
+    if missing:
+        st.error(f"Could not find {missing}.")
         return
+    source = st.session_state.get("event_source", "custom")
+    note = _loaded_event_note()
+    if source == "custom":
+        st.subheader("Event dates")
+        st.caption(
+            "Buy on dates you supply, instead of a price indicator. "
+            "A CSV of posts is the usual input. This page does not call X. "
+            "To build the CSV from posts, run scripts/fetch_x_events.py yourself. "
+            "The token stays in that script's environment. This page does not read it."
+        )
+    elif note:
+        st.caption(f"Using {st.session_state.get('event_csv_name', 'this list')}.")
+        with st.expander("About this event list", expanded=False):
+            st.write(note)
+    with st.expander("How a date becomes a trade", expanded=False):
+        st.write(mapping_note(market))
+    box = st.container() if source == "custom" else st.expander("Upload or paste different dates", expanded=False)
+    with box:
+        try:
+            events, warnings = _event_inputs(show_examples=False)
+        except EventError as exc:
+            st.error(str(exc))
+            return
     for warning in warnings:
         st.warning(warning)
     if events.empty:
@@ -763,16 +1012,21 @@ def _event_panel(symbol, market, is_etf, start, end, sizing, cfg: dict) -> None:
     _run_and_show(symbol, market, is_etf, start, end, sizing, strategy, 0)
 
 
-def _event_inputs():
+def _event_inputs(show_examples: bool = False):
     """Shared by Event dates mode and a plain-English event rule. Widget keys match, so a paste survives a mode switch."""
     token = int(st.session_state.get("event_csv_token", 0))
-    for path, label, note in _EXAMPLE_EVENT_FILES:
-        if path.is_file() and st.button(label, help=note, key=f"load_{path.name}"):
-            st.session_state["event_csv_bytes"] = path.read_bytes()
-            st.session_state["event_csv_name"] = path.name
-            st.session_state["event_text"] = ""
-            st.session_state["event_csv_token"] = token + 1
-            st.rerun()
+    if show_examples:
+        for path, _label, note in _EXAMPLE_EVENT_FILES:
+            short = "Use the 100M post list" if "100m" in path.name else "Use the 50M post list"
+            if path.is_file():
+                st.button(
+                    short,
+                    help=note,
+                    key=f"load_{path.name}",
+                    width="stretch",
+                    on_click=_remember_event_file,
+                    args=(path.name,),
+                )
     uploaded = st.file_uploader(
         "CSV of events",
         type=["csv"],
@@ -791,11 +1045,7 @@ def _event_inputs():
         for path, _label, note in _EXAMPLE_EVENT_FILES:
             if loaded_name == path.name:
                 st.caption(note)
-        if st.button("Remove uploaded CSV", key="event_csv_clear"):
-            st.session_state.pop("event_csv_bytes", None)
-            st.session_state.pop("event_csv_name", None)
-            st.session_state["event_csv_token"] = token + 1
-            st.rerun()
+        st.button("Remove uploaded CSV", key="event_csv_clear", on_click=_clear_event_file)
     pasted = st.text_area(
         "Or paste dates",
         key="event_text",
@@ -850,31 +1100,41 @@ def _event_log(result) -> None:
     )
 
 
-def _builtin_controls(market: str) -> Strategy:
-    choice = st.sidebar.selectbox(
-        "Rule",
-        ["T-RSI2b  strict RSI(2)", "T-D7  Double Seven", "T-IBS  filtered IBS", "T-TOM  turn of the month"],
+def _builtin_controls(market: str, ui) -> Strategy:
+    """Lab numbers for the strategy button that is selected. Defaults match the Lab."""
+    choice = st.session_state.get("builtin_choice", "T-RSI2b")
+    if choice == "T-D7":
+        return _d7_controls(ui)
+    if choice == "T-IBS":
+        return _ibs_controls(ui)
+    if choice == "T-TOM":
+        return _tom_controls(ui)
+    return _rsi_controls(market, ui)
+
+
+def _rsi_controls(market: str, ui) -> RSI2b:
+    ui.caption("Close above the long average, RSI(2) below 5. No profit target.")
+    rsi_below = ui.number_input(
+        "RSI(2) below", min_value=0.5, max_value=50.0, value=5.0, step=0.5, key="rsi_below"
     )
-    if choice.startswith("T-RSI2b"):
-        return _rsi_controls(market)
-    if choice.startswith("T-D7"):
-        return _d7_controls()
-    if choice.startswith("T-IBS"):
-        return _ibs_controls()
-    return _tom_controls()
-
-
-def _rsi_controls(market: str) -> RSI2b:
-    st.sidebar.caption("Close above the long average, RSI(2) below 5. No profit target.")
-    rsi_below = st.sidebar.number_input("RSI(2) below", min_value=0.5, max_value=50.0, value=5.0, step=0.5)
-    trend = int(st.sidebar.number_input("Trend average (days)", min_value=2, max_value=400, value=200, step=1))
-    exit_avg = int(st.sidebar.number_input("Exit average (days)", min_value=2, max_value=100, value=5, step=1))
-    with st.sidebar.expander("Stop, time limit, fill"):
-        atr_mult = st.number_input("ATR multiple", min_value=0.5, max_value=10.0, value=2.0, step=0.5)
-        min_atr = st.number_input("Minimum ATR multiple", min_value=0.0, max_value=10.0, value=1.0, step=0.5)
-        floor_tw = st.number_input("Taiwan floor (%)", min_value=0.0, max_value=30.0, value=4.0, step=0.5) / 100
-        floor_us = st.number_input("US floor (%)", min_value=0.0, max_value=30.0, value=2.5, step=0.5) / 100
-        hold = int(st.number_input("Time stop (sessions)", min_value=1, max_value=60, value=5, step=1))
+    trend = int(ui.number_input(
+        "Trend average (days)", min_value=2, max_value=400, value=200, step=1, key="rsi_trend"
+    ))
+    exit_avg = int(ui.number_input(
+        "Exit average (days)", min_value=2, max_value=100, value=5, step=1, key="rsi_exit"
+    ))
+    with ui.expander("Stop, time limit, fill"):
+        atr_mult = st.number_input("ATR multiple", min_value=0.5, max_value=10.0, value=2.0, step=0.5, key="rsi_atr")
+        min_atr = st.number_input(
+            "Minimum ATR multiple", min_value=0.0, max_value=10.0, value=1.0, step=0.5, key="rsi_min_atr"
+        )
+        floor_tw = st.number_input(
+            "Taiwan floor (%)", min_value=0.0, max_value=30.0, value=4.0, step=0.5, key="rsi_floor_tw"
+        ) / 100
+        floor_us = st.number_input(
+            "US floor (%)", min_value=0.0, max_value=30.0, value=2.5, step=0.5, key="rsi_floor_us"
+        ) / 100
+        hold = int(st.number_input("Time stop (sessions)", min_value=1, max_value=60, value=5, step=1, key="rsi_hold"))
         default_discount = 0.5 if market == "US" else 0.0
         # Keyed by market so switching from 0050.TW to SPY picks up the 0.5% US default
         # instead of keeping the 0% Taiwan value.
@@ -904,11 +1164,11 @@ def _rsi_controls(market: str) -> RSI2b:
     return RSI2b(**kwargs)
 
 
-def _d7_controls() -> DoubleSeven:
-    st.sidebar.caption("Lowest close of 7 days, while above the long average.")
-    trend = int(st.sidebar.number_input("Trend average (days)", min_value=2, max_value=400, value=200, step=1, key="d7_trend"))
-    lookback = int(st.sidebar.number_input("Lookback (days)", min_value=2, max_value=30, value=7, step=1))
-    use_stop, hold, entry_at, atr_mult = _lab_exit_controls("d7")
+def _d7_controls(ui) -> DoubleSeven:
+    ui.caption("Lowest close of 7 days, while above the long average.")
+    trend = int(ui.number_input("Trend average (days)", min_value=2, max_value=400, value=200, step=1, key="d7_trend"))
+    lookback = int(ui.number_input("Lookback (days)", min_value=2, max_value=30, value=7, step=1, key="d7_lookback"))
+    use_stop, hold, entry_at, atr_mult = _lab_exit_controls("d7", ui)
     return DoubleSeven(
         trend_period=trend,
         lookback=lookback,
@@ -919,14 +1179,14 @@ def _d7_controls() -> DoubleSeven:
     )
 
 
-def _ibs_controls() -> FilteredIBS:
-    st.sidebar.caption("Close in the bottom of the day's range, stretched under a band.")
-    trend = int(st.sidebar.number_input("Trend average (days)", min_value=2, max_value=400, value=200, step=1, key="ibs_trend"))
-    ibs_below = st.sidebar.number_input("IBS below", min_value=0.05, max_value=1.0, value=0.30, step=0.05)
-    high_n = int(st.sidebar.number_input("High lookback (days)", min_value=2, max_value=60, value=10, step=1))
-    range_n = int(st.sidebar.number_input("Range lookback (days)", min_value=2, max_value=60, value=25, step=1))
-    range_mult = st.sidebar.number_input("Range multiple", min_value=0.5, max_value=6.0, value=2.5, step=0.5)
-    use_stop, hold, entry_at, atr_mult = _lab_exit_controls("ibs")
+def _ibs_controls(ui) -> FilteredIBS:
+    ui.caption("Close in the bottom of the day's range, stretched under a band.")
+    trend = int(ui.number_input("Trend average (days)", min_value=2, max_value=400, value=200, step=1, key="ibs_trend"))
+    ibs_below = ui.number_input("IBS below", min_value=0.05, max_value=1.0, value=0.30, step=0.05, key="ibs_below")
+    high_n = int(ui.number_input("High lookback (days)", min_value=2, max_value=60, value=10, step=1, key="ibs_high"))
+    range_n = int(ui.number_input("Range lookback (days)", min_value=2, max_value=60, value=25, step=1, key="ibs_range"))
+    range_mult = ui.number_input("Range multiple", min_value=0.5, max_value=6.0, value=2.5, step=0.5, key="ibs_mult")
+    use_stop, hold, entry_at, atr_mult = _lab_exit_controls("ibs", ui)
     return FilteredIBS(
         trend_period=trend,
         ibs_below=float(ibs_below),
@@ -940,13 +1200,17 @@ def _ibs_controls() -> FilteredIBS:
     )
 
 
-def _tom_controls() -> TurnOfMonth:
-    st.sidebar.caption("Buy the close of day −2, sell the close of day +3.")
-    trend = int(st.sidebar.number_input("Trend average (days)", min_value=2, max_value=400, value=200, step=1, key="tom_trend"))
-    use_trend = st.sidebar.checkbox("Require a close above that average", value=True)
-    days_before = int(st.sidebar.number_input("Trading days before month-end", min_value=1, max_value=8, value=2, step=1))
-    exit_day = int(st.sidebar.number_input("Exit on trading day N of the new month", min_value=1, max_value=8, value=3, step=1))
-    use_stop = st.sidebar.checkbox("Lab stop", value=True, key="tom_stop")
+def _tom_controls(ui) -> TurnOfMonth:
+    ui.caption("Buy the close of day −2, sell the close of day +3.")
+    trend = int(ui.number_input("Trend average (days)", min_value=2, max_value=400, value=200, step=1, key="tom_trend"))
+    use_trend = ui.checkbox("Require a close above that average", value=True, key="tom_trend_on")
+    days_before = int(ui.number_input(
+        "Trading days before month-end", min_value=1, max_value=8, value=2, step=1, key="tom_before"
+    ))
+    exit_day = int(ui.number_input(
+        "Exit on trading day N of the new month", min_value=1, max_value=8, value=3, step=1, key="tom_exit_day"
+    ))
+    use_stop = ui.checkbox("Lab stop", value=True, key="tom_stop")
     return TurnOfMonth(
         trend_period=trend,
         use_trend_filter=use_trend,
@@ -956,51 +1220,58 @@ def _tom_controls() -> TurnOfMonth:
     )
 
 
-def _lab_exit_controls(prefix: str):
+def _lab_exit_controls(prefix: str, ui):
     """Stop, time stop, and fill, shared by Double Seven and IBS."""
-    use_stop = st.sidebar.checkbox("Lab stop", value=True, key=f"{prefix}_stop")
-    use_time = st.sidebar.checkbox("Time stop", value=True, key=f"{prefix}_time")
-    hold = int(st.sidebar.number_input("Time stop (sessions)", min_value=1, max_value=60, value=5, step=1, key=f"{prefix}_hold"))
-    published = st.sidebar.checkbox(
+    use_stop = ui.checkbox("Lab stop", value=True, key=f"{prefix}_stop")
+    use_time = ui.checkbox("Time stop", value=True, key=f"{prefix}_time")
+    hold = int(ui.number_input("Time stop (sessions)", min_value=1, max_value=60, value=5, step=1, key=f"{prefix}_hold"))
+    published = ui.checkbox(
         "Fill at the signal close (published blogs; not a fill you can get)",
         value=False,
         key=f"{prefix}_fill",
     )
-    atr_mult = st.sidebar.number_input("ATR multiple", min_value=0.5, max_value=10.0, value=2.0, step=0.5, key=f"{prefix}_atr")
+    atr_mult = ui.number_input("ATR multiple", min_value=0.5, max_value=10.0, value=2.0, step=0.5, key=f"{prefix}_atr")
     return use_stop, (hold if use_time else None), ("signal_close" if published else "next_open"), float(atr_mult)
 
 
-def _sizing_controls(market: str) -> Sizing:
-    with st.sidebar.expander("Account", expanded=False):
-        # Keyed by market so switching from 0050.TW to SPY picks up US$10,000 instead of NT$100,000.
-        capital = float(
-            st.number_input(
-                "Starting capital",
-                min_value=1000.0,
-                value=default_capital(market),
-                step=1000.0,
-                key=f"capital_{market}",
-                help="Default NT$100,000 for Taiwan tickers and US$10,000 for US tickers. "
-                "Beginner mode shows what this money would have grown to.",
-            )
+def _sizing_controls(market: str, ui) -> Sizing:
+    # Keyed by market so switching from 0050.TW to SPY picks up US$10,000 instead of NT$100,000.
+    capital = float(
+        ui.number_input(
+            "Starting capital",
+            min_value=1000.0,
+            value=default_capital(market),
+            step=1000.0,
+            key=f"capital_{market}",
+            help="Default NT$100,000 for Taiwan tickers and US$10,000 for US tickers. "
+            "Beginner mode shows what this money would have grown to.",
         )
-        label = st.selectbox(
-            "Position size",
-            ["Whole account when in a trade", "Fixed risk (Lab-style)", "Percent of account at risk"],
+    )
+    label = ui.selectbox(
+        "Position size",
+        ["Whole account when in a trade", "Fixed risk (Lab-style)", "Percent of account at risk"],
+        key="position_size",
+    )
+    risk_amount = 500.0
+    cap = 12_500.0
+    risk_pct = 0.02
+    if label.startswith("Fixed"):
+        risk_amount = float(ui.number_input(
+            "Risk per trade (1 R, in currency)", min_value=1.0, value=500.0, step=50.0, key="risk_amount"
+        ))
+        cap = float(ui.number_input("Position cap", min_value=1.0, value=12_500.0, step=500.0, key="position_cap"))
+        mode = "fixed_risk"
+    elif label.startswith("Percent"):
+        risk_pct = float(ui.number_input(
+            "Percent of account risked", min_value=0.1, max_value=100.0, value=2.0, step=0.5, key="risk_pct"
+        )) / 100
+        mode = "percent_risk"
+    else:
+        mode = "full"
+        ui.caption(
+            "The whole account is invested on each trade and sits in cash when the rule is flat. "
+            "This is the fair comparison with buy-and-hold."
         )
-        risk_amount = 500.0
-        cap = 12_500.0
-        risk_pct = 0.02
-        if label.startswith("Fixed"):
-            risk_amount = float(st.number_input("Risk per trade (1 R, in currency)", min_value=1.0, value=500.0, step=50.0))
-            cap = float(st.number_input("Position cap", min_value=1.0, value=12_500.0, step=500.0))
-            mode = "fixed_risk"
-        elif label.startswith("Percent"):
-            risk_pct = float(st.number_input("Percent of account risked", min_value=0.1, max_value=100.0, value=2.0, step=0.5)) / 100
-            mode = "percent_risk"
-        else:
-            mode = "full"
-            st.caption("The whole account is invested on each trade and sits in cash when the rule is flat. This is the fair comparison with buy-and-hold.")
     return Sizing(
         mode=mode,
         starting_capital=capital,
@@ -1010,18 +1281,18 @@ def _sizing_controls(market: str) -> Sizing:
     )
 
 
-def _etf_choice(symbol: str, market: str) -> bool:
+def _etf_choice(symbol: str, market: str, ui) -> bool:
     """Taiwan ETF codes start with 00. The box is there for the day that guess is wrong."""
     if market != "TW":
-        st.sidebar.caption(describe_costs("US", False))
+        ui.caption(describe_costs("US", False))
         return False
     auto = is_tw_etf(symbol)
-    st.sidebar.caption(describe_costs("TW", auto))
+    ui.caption(describe_costs("TW", auto))
     if auto:
-        if st.sidebar.checkbox("Charge the 0.3% stock tax instead"):
+        if ui.checkbox("Charge the 0.3% stock tax instead", key="tw_stock_tax"):
             return False
         return True
-    if st.sidebar.checkbox("Charge the 0.1% ETF tax instead"):
+    if ui.checkbox("Charge the 0.1% ETF tax instead", key="tw_etf_tax"):
         return True
     return False
 
@@ -1044,7 +1315,7 @@ def _warmup_for(strategy: Strategy) -> int:
 
 
 def _batch_panel(start, end, sizing: Sizing) -> None:
-    """Many names, same rules, same account settings as the sidebar.
+    """Many names, same rules, same account settings as Advanced settings.
 
     Each name is its own account. The pooled row stacks the trades. It does
     not add the cash together into one portfolio.
@@ -1052,8 +1323,8 @@ def _batch_panel(start, end, sizing: Sizing) -> None:
     st.subheader("Batch")
     st.caption(
         "Paste names separated by commas, spaces, or new lines. A bare number such as "
-        "2330 is read as 2330.TW. Dates, account size, and the fee schedule come from the "
-        "sidebar. Each selected rule runs at the Lab defaults. The one-ticker tax override "
+        "2330 is read as 2330.TW. Dates, account size, and the fee schedule come from "
+        "Advanced settings. Each selected rule runs at the Lab defaults. The one-ticker tax override "
         "does not apply here: a Taiwan code starting with 00 pays the ETF tax, and every "
         "other Taiwan code pays the stock tax."
     )
@@ -1084,9 +1355,9 @@ def _batch_panel(start, end, sizing: Sizing) -> None:
         "Also run the checked plain-English rule"
         if spec_ready and not spec_is_event
         else (
-            "Event rules run on the One ticker tab (each market has its own calendar)"
+            "A typed event rule runs above (each market has its own calendar)"
             if spec_is_event
-            else "Also run the checked plain-English rule (translate or load one on the One ticker tab first)"
+            else "Also run the checked plain-English rule (test one in the rule box first)"
         ),
         value=False,
         disabled=not spec_ready or spec_is_event,
@@ -1223,34 +1494,24 @@ def _batch_strategies(chosen: list[str], spec: dict | None) -> list[Strategy]:
     return strategies
 
 
-def _header() -> None:
-    st.markdown(
-        """
-        <div style="padding-bottom:0.2rem">
-          <div style="font-size:0.78rem;letter-spacing:0.08em;text-transform:uppercase;color:#6B6459">
-            Paper Trading Lab · Taiwan and US daily bars
-          </div>
-          <h1 style="margin:0.1rem 0 0.2rem 0;font-size:2rem;font-weight:650">grok-backtester</h1>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-    st.caption(
-        "A trading rule, or a list of event dates, tested on history. Grok can turn a sentence into a rule and explain the result. "
-        "The numbers are a historical backtest, not a prediction and not financial advice. "
-        "The Batch tab runs the same rules across a list of names."
-    )
-
-
 def _css() -> None:
     st.markdown(
         """
         <style>
-          .block-container {padding-top: 1.1rem; padding-bottom: 2rem; max-width: 1180px;}
+          .block-container {padding-top: 0.7rem; padding-bottom: 2rem; max-width: 1180px;}
+          h1.ask {margin: 0 0 0.35rem 0; font-size: 1.7rem; font-weight: 650; line-height: 1.2;}
           div[data-testid="stMetric"] {
             background: #EFEAE2;
             border-radius: 10px;
             padding: 0.55rem 0.75rem;
+          }
+          div[data-testid="stButton"] > button {min-height: 2.6rem;}
+          [data-testid="stSidebar"],
+          [data-testid="stSidebarCollapsed"],
+          [data-testid="stSidebarCollapseButton"] {display: none;}
+          @media (max-width: 640px) {
+            .block-container {padding-left: 0.75rem; padding-right: 0.75rem;}
+            h1.ask {font-size: 1.4rem;}
           }
         </style>
         """,

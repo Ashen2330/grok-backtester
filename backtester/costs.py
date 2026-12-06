@@ -134,7 +134,7 @@ def round_trip_cost(
 
 
 def describe_costs(market: str, is_etf: bool) -> str:
-    """One paragraph for the sidebar, in the words the fee schedule uses."""
+    """One paragraph for the page, in the words the fee schedule uses."""
     if market == "TW":
         tax = "0.1% ETF" if is_etf else "0.3% stock"
         kind = "an ETF" if is_etf else "a stock"
