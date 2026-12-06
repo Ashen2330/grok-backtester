@@ -60,7 +60,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
 
-from backtester.engine import EngineError, Strategy, _Open
+from backtester.engine import EngineError, EntryTiming, Strategy, _Open
 
 
 class EventError(ValueError):
@@ -345,7 +345,7 @@ class EventStrategy(Strategy):
             raise EngineError("The take-profit has to be between 0.5% and 200%, or off.")
 
     @property
-    def entry_timing(self) -> str:  # type: ignore[override]
+    def entry_timing(self) -> EntryTiming:
         return "this_open"
 
     def prepare(self, frame: pd.DataFrame) -> pd.DataFrame:

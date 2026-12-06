@@ -72,6 +72,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from typing import Literal
 
 import pandas as pd
 
@@ -80,6 +81,10 @@ from backtester.costs import round_trip_cost
 
 class EngineError(ValueError):
     """The bars or the strategy cannot be simulated."""
+
+
+# The four timings ``run_backtest`` already understands. Anything else raises.
+EntryTiming = Literal["next_open", "next_limit", "signal_close", "this_open"]
 
 
 @dataclass
@@ -204,8 +209,11 @@ class Strategy:
     """
 
     name: str = "strategy"
-    entry_timing: str = "next_open"
     event_driven: bool = False
+
+    @property
+    def entry_timing(self) -> EntryTiming:
+        return "next_open"
 
     def prepare(self, frame: pd.DataFrame) -> pd.DataFrame:
         return frame

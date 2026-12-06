@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
-from backtester.engine import EngineError, Strategy, _Open
+from backtester.engine import EngineError, EntryTiming, Strategy, _Open
 from backtester.indicators import (
     atr_wilder,
     average_range,
@@ -123,7 +123,7 @@ class RSI2b(Strategy):
     name: str = "T-RSI2b"
 
     @property
-    def entry_timing(self) -> str:  # type: ignore[override]
+    def entry_timing(self) -> EntryTiming:
         return "next_limit"
 
     def prepare(self, frame: pd.DataFrame) -> pd.DataFrame:
@@ -212,7 +212,7 @@ class DoubleSeven(Strategy):
     floor_pct_us: float = 0.025
     use_stop: bool = True
     hold_sessions: int | None = 5
-    entry_at: str = "next_open"
+    entry_at: EntryTiming = "next_open"
 
     def __post_init__(self) -> None:
         _check_period("trend average", self.trend_period)
@@ -226,7 +226,7 @@ class DoubleSeven(Strategy):
     name: str = "T-D7"
 
     @property
-    def entry_timing(self) -> str:  # type: ignore[override]
+    def entry_timing(self) -> EntryTiming:
         return self.entry_at
 
     def prepare(self, frame: pd.DataFrame) -> pd.DataFrame:
@@ -312,7 +312,7 @@ class FilteredIBS(Strategy):
     floor_pct_us: float = 0.025
     use_stop: bool = True
     hold_sessions: int | None = 5
-    entry_at: str = "next_open"
+    entry_at: EntryTiming = "next_open"
 
     def __post_init__(self) -> None:
         _check_period("trend average", self.trend_period)
@@ -331,7 +331,7 @@ class FilteredIBS(Strategy):
     name: str = "T-IBS"
 
     @property
-    def entry_timing(self) -> str:  # type: ignore[override]
+    def entry_timing(self) -> EntryTiming:
         return self.entry_at
 
     def prepare(self, frame: pd.DataFrame) -> pd.DataFrame:
@@ -444,7 +444,7 @@ class TurnOfMonth(Strategy):
     name: str = "T-TOM"
 
     @property
-    def entry_timing(self) -> str:  # type: ignore[override]
+    def entry_timing(self) -> EntryTiming:
         return "signal_close"
 
     def prepare(self, frame: pd.DataFrame) -> pd.DataFrame:
@@ -596,7 +596,7 @@ class RuleStrategy(Strategy):
         self.name = str(self.spec["name"])
 
     @property
-    def entry_timing(self) -> str:  # type: ignore[override]
+    def entry_timing(self) -> EntryTiming:
         return "next_limit"
 
     def prepare(self, frame: pd.DataFrame) -> pd.DataFrame:
