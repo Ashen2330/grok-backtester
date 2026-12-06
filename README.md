@@ -1,12 +1,13 @@
 # grok-backtester
 
-Type a trading rule in plain English, and this app turns it into a checked rule, runs it on 10 years of Taiwan or US daily prices, and shows whether it beat buy-and-hold.
-
+[![tests](https://github.com/Ashen2330/grok-backtester/actions/workflows/tests.yml/badge.svg)](https://github.com/Ashen2330/grok-backtester/actions/workflows/tests.yml)
 [![Open in Streamlit](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://grok-backtester.streamlit.app/)
+
+Type a trading rule in plain English, and this app turns it into a checked rule, runs it on 10 years of Taiwan or US daily prices, and shows whether it beat buy-and-hold.
 
 **Live demo:** [https://grok-backtester.streamlit.app/](https://grok-backtester.streamlit.app/)
 
-![Batch backtest of three rules on 20 Taiwan large caps](docs/screenshots/batch-tw-large-caps.png)
+![From a plain-English rule, through Grok's checked version, to results and a batch test](docs/demo.gif)
 
 ## What it does
 
