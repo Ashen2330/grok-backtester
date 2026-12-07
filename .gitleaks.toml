@@ -1,0 +1,33 @@
+title = "grok-backtester"
+
+# Default rules cover private keys and other common secrets.
+# The extra rule matches the xAI key shape scrubbed in backtester/ai.py.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Bytecode and tool caches. The scan reads source, not compiled files."
+paths = [
+  '''(?:^|/)__pycache__(?:/|$)''',
+  '''\.py[cod]$''',
+  '''(?:^|/)\.pytest_cache(?:/|$)''',
+  '''(?:^|/)\.mypy_cache(?:/|$)''',
+  '''(?:^|/)\.ruff_cache(?:/|$)''',
+]
+
+[[rules]]
+id = "xai-key"
+description = "xAI API key"
+regex = '''(?i)xai-[A-Za-z0-9][A-Za-z0-9_\-]{5,}'''
+keywords = ["xai-"]
+
+[[rules.allowlists]]
+description = "Placeholders and test fakes already committed"
+regexTarget = "secret"
+regexes = [
+  '''(?i)^xai-REPLACE_ME$''',
+  '''(?i)^xai-supersecretvalue$''',
+  '''(?i)^xai-real-test-key$''',
+  '''(?i)^xai-your-key$''',
+  '''(?i)^xai-your-key-here$''',
+]
