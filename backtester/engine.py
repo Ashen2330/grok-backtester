@@ -184,7 +184,12 @@ class _Pending:
 
 
 @dataclass
-class _Open:
+class Position:
+    """Live position handed to ``signal_exit`` and ``profit_target``.
+
+    ``Trade`` is the record written when that position closes or the data ends.
+    """
+
     signal_index: int
     entry_index: int
     entry_price: float
@@ -223,7 +228,7 @@ class Strategy:
         del frame, signal_index
         return {}
 
-    def profit_target(self, position: _Open) -> float | None:
+    def profit_target(self, position: Position) -> float | None:
         """A take-profit price, or None when the rule has no target."""
         del position
         return None
@@ -235,7 +240,7 @@ class Strategy:
     def entry_signal(self, frame: pd.DataFrame, i: int) -> bool:
         raise NotImplementedError
 
-    def signal_exit(self, frame: pd.DataFrame, i: int, position: _Open) -> str | None:
+    def signal_exit(self, frame: pd.DataFrame, i: int, position: Position) -> str | None:
         """An exit label such as ``"signal"`` or ``"calendar"``, or None to hold."""
         return None
 
@@ -289,7 +294,7 @@ def run_backtest(
     start = start.normalize()
 
     cash = float(sizing.starting_capital)
-    position: _Open | None = None
+    position: Position | None = None
     pending: _Pending | None = None
     trades: list[Trade] = []
     unfilled = 0
@@ -482,7 +487,7 @@ def _stop_fill(bar: pd.Series, stop: float, market: str) -> float | None:
     return None
 
 
-def _exit_fill(frame, i: int, position: _Open, strategy: Strategy, market: str):
+def _exit_fill(frame, i: int, position: Position, strategy: Strategy, market: str):
     bar = frame.iloc[i]
     if strategy.stops_enabled() and position.stop_price is not None:
         stopped = _stop_fill(bar, position.stop_price, market)
@@ -530,7 +535,7 @@ def _try_open(
     is_etf: bool,
     sizing: Sizing,
     cash: float,
-) -> tuple[_Open, float] | None:
+) -> tuple[Position, float] | None:
     if entry_price <= 0 or cash <= 0:
         return None
     distance = strategy.risk_distance(frame, signal_index, entry_price, market)
@@ -545,7 +550,7 @@ def _try_open(
         return None
     stop = entry_price - distance if strategy.stops_enabled() else None
     note = strategy.entry_note(frame, signal_index) or {}
-    opened = _Open(
+    opened = Position(
         signal_index=signal_index,
         entry_index=entry_index,
         entry_price=entry_price,
@@ -576,7 +581,7 @@ def _event_value(value) -> float | None:
 
 
 def _close_trade(
-    frame, position: _Open, exit_index: int, exit_price: float, reason: str,
+    frame, position: Position, exit_index: int, exit_price: float, reason: str,
     market: str, is_etf: bool, cash: float, trades: list[Trade],
 ) -> float:
     sell_value = position.shares * exit_price
@@ -587,7 +592,7 @@ def _close_trade(
 
 
 def _record_open(
-    frame, position: _Open, last_index: int, last_close: float,
+    frame, position: Position, last_index: int, last_close: float,
     market: str, is_etf: bool, trades: list[Trade],
 ) -> None:
     sell_cost, sell_minimum = _sell_fee_parts(position.shares * last_close, market, is_etf)
@@ -597,7 +602,7 @@ def _record_open(
 
 
 def _make_trade(
-    frame, position: _Open, exit_index: int, exit_price: float, reason: str,
+    frame, position: Position, exit_index: int, exit_price: float, reason: str,
     sell_cost: float, sell_minimum: bool,
 ) -> Trade:
     gross = (exit_price - position.entry_price) * position.shares
