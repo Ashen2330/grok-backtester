@@ -18,6 +18,7 @@ can turn it off.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 
 import pandas as pd
 
@@ -74,6 +75,22 @@ def _check_period(name: str, value: int, low: int = 2, high: int = 400) -> int:
     return value
 
 
+def _check_time_stop(hold_sessions: int | None, *, allow_off: bool) -> None:
+    """Reject a time stop outside 1..60.
+
+    The two comparisons are the ones the call sites used before. ``allow_off``
+    keeps None (no time stop). A required count that is missing still fails
+    the comparison, which raises TypeError.
+    """
+    if allow_off:
+        invalid = hold_sessions is not None and not 1 <= hold_sessions <= 60
+    else:
+        count = cast(int, hold_sessions)
+        invalid = count < 1 or count > 60
+    if invalid:
+        raise EngineError("The time stop has to be between 1 and 60 sessions.")
+
+
 @dataclass
 class RSI2b(Strategy):
     """T-RSI2b. Strict Connors RSI(2) pullback, in an uptrend.
@@ -111,8 +128,7 @@ class RSI2b(Strategy):
         _check_period("ATR period", self.atr_period)
         if not 0 < self.rsi_below < 100:
             raise EngineError("The RSI threshold has to be between 0 and 100.")
-        if self.hold_sessions < 1 or self.hold_sessions > 60:
-            raise EngineError("The time stop has to be between 1 and 60 sessions.")
+        _check_time_stop(self.hold_sessions, allow_off=False)
         for label, value in (
             ("US entry discount", self.us_entry_discount),
             ("TW entry discount", self.tw_entry_discount),
@@ -218,8 +234,7 @@ class DoubleSeven(Strategy):
         _check_period("trend average", self.trend_period)
         _check_period("lookback", self.lookback, low=2, high=60)
         _check_period("ATR period", self.atr_period)
-        if self.hold_sessions is not None and not 1 <= self.hold_sessions <= 60:
-            raise EngineError("The time stop has to be between 1 and 60 sessions.")
+        _check_time_stop(self.hold_sessions, allow_off=True)
         if self.entry_at not in {"next_open", "signal_close"}:
             raise EngineError("Double Seven fills at the next open, or at the signal close.")
 
@@ -325,8 +340,7 @@ class FilteredIBS(Strategy):
             raise EngineError("The range multiple has to be positive.")
         if self.entry_at not in {"next_open", "signal_close"}:
             raise EngineError("IBS fills at the next open, or at the signal close.")
-        if self.hold_sessions is not None and not 1 <= self.hold_sessions <= 60:
-            raise EngineError("The time stop has to be between 1 and 60 sessions.")
+        _check_time_stop(self.hold_sessions, allow_off=True)
 
     name: str = "T-IBS"
 

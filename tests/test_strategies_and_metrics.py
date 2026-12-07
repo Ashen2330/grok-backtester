@@ -3,10 +3,23 @@
 import pandas as pd
 import pytest
 
-from backtester.engine import Sizing, run_backtest
+from backtester.engine import EngineError, Sizing, run_backtest
 from backtester.metrics import early_warning, max_drawdown_r, profit_factor
 from backtester.strategies import DoubleSeven, FilteredIBS, RSI2b, TurnOfMonth, lab_stop_distance
 from tests.support import make_trade
+
+
+def test_time_stop_must_be_between_1_and_60_sessions():
+    message = "The time stop has to be between 1 and 60 sessions."
+    for make in (RSI2b, DoubleSeven, FilteredIBS):
+        for sessions in (0, 61):
+            with pytest.raises(EngineError) as caught:
+                make(hold_sessions=sessions)
+            assert str(caught.value) == message
+        make(hold_sessions=1)
+        make(hold_sessions=60)
+    DoubleSeven(hold_sessions=None)
+    FilteredIBS(hold_sessions=None)
 
 
 def test_lab_stop_is_the_widest_of_the_three_floors():
