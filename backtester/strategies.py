@@ -21,7 +21,7 @@ from dataclasses import dataclass
 
 import pandas as pd
 
-from backtester.engine import EngineError, EntryTiming, Strategy, _Open
+from backtester.engine import EngineError, EntryTiming, Strategy, Position
 from backtester.indicators import (
     atr_wilder,
     average_range,
@@ -142,7 +142,7 @@ class RSI2b(Strategy):
             return False
         return float(close) > float(trend) and float(rsi) < self.rsi_below
 
-    def signal_exit(self, frame: pd.DataFrame, i: int, position: _Open) -> str | None:
+    def signal_exit(self, frame: pd.DataFrame, i: int, position: Position) -> str | None:
         close = frame.at[i, "close"]
         exit_avg = frame.at[i, "sma_exit"]
         if is_finite(close) and is_finite(exit_avg) and float(close) > float(exit_avg):
@@ -245,7 +245,7 @@ class DoubleSeven(Strategy):
             return False
         return float(close) > float(trend) and float(close) <= float(lowest)
 
-    def signal_exit(self, frame: pd.DataFrame, i: int, position: _Open) -> str | None:
+    def signal_exit(self, frame: pd.DataFrame, i: int, position: Position) -> str | None:
         close = frame.at[i, "close"]
         highest = frame.at[i, "highest_close"]
         if is_finite(close) and is_finite(highest) and float(close) >= float(highest):
@@ -357,7 +357,7 @@ class FilteredIBS(Strategy):
             and float(strength) < self.ibs_below
         )
 
-    def signal_exit(self, frame: pd.DataFrame, i: int, position: _Open) -> str | None:
+    def signal_exit(self, frame: pd.DataFrame, i: int, position: Position) -> str | None:
         close = frame.at[i, "close"]
         prior = frame.at[i, "prior_high"]
         if is_finite(close) and is_finite(prior) and float(close) > float(prior):
@@ -482,7 +482,7 @@ class TurnOfMonth(Strategy):
             return False
         return float(close) > float(trend)
 
-    def signal_exit(self, frame: pd.DataFrame, i: int, position: _Open) -> str | None:
+    def signal_exit(self, frame: pd.DataFrame, i: int, position: Position) -> str | None:
         target = self._exit_on.get(position.signal_index)
         if target is not None and i == target:
             return "calendar"
@@ -615,7 +615,7 @@ class RuleStrategy(Strategy):
     def entry_signal(self, frame: pd.DataFrame, i: int) -> bool:
         return all(_holds(frame, i, comparison) for comparison in self.spec["entry_all"])
 
-    def signal_exit(self, frame: pd.DataFrame, i: int, position: _Open) -> str | None:
+    def signal_exit(self, frame: pd.DataFrame, i: int, position: Position) -> str | None:
         for comparison in self.spec["exit_any"]:
             if _holds(frame, i, comparison):
                 return "signal"
@@ -656,7 +656,7 @@ class RuleStrategy(Strategy):
     def time_stop_sessions(self) -> int | None:
         return int(self.spec["time_stop_sessions"])
 
-    def profit_target(self, position: _Open) -> float | None:
+    def profit_target(self, position: Position) -> float | None:
         percent = float(self.spec.get("take_profit_percent") or 0)
         if percent <= 0:
             return None

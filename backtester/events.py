@@ -60,7 +60,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import pandas as pd
 
-from backtester.engine import EngineError, EntryTiming, Strategy, _Open
+from backtester.engine import EngineError, EntryTiming, Strategy, Position
 
 
 class EventError(ValueError):
@@ -398,7 +398,7 @@ class EventStrategy(Strategy):
             return None
         return distance
 
-    def profit_target(self, position: _Open) -> float | None:
+    def profit_target(self, position: Position) -> float | None:
         if not self.take_profit_pct:
             return None
         return float(position.entry_price) * (1.0 + self.take_profit_pct)
