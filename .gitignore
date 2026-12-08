@@ -16,6 +16,8 @@ venv/
 
 # Local data and editors
 data_cache/
+# Proof from .cursor/skills/verify-grok-backtester. Not part of the app.
+.verify-evidence/
 .DS_Store
 .idea/
 .vscode/
