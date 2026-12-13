@@ -66,7 +66,86 @@ def read_run(root: Path, port: int) -> dict:
     path = run_file(root, port)
     if not path.is_file():
         raise VerifyError(f"No instance record at {path}. Run launch first.")
-    return json.loads(path.read_text())
+    return load_run_record(path)
+
+
+def load_run_record(path: Path) -> dict:
+    """Return a run record, or raise VerifyError when the file is not usable.
+
+    doctor and cleanup both use this so a corrupt file exits 1 with a
+    ``verify:`` message instead of a traceback. The message tells the
+    operator to delete the corrupt record or run cleanup.
+    """
+    advice = "Delete the corrupt record or run cleanup."
+    try:
+        parsed = json.loads(path.read_text())
+    except json.JSONDecodeError as exc:
+        raise VerifyError(f"Run record {path} is corrupt. {advice}") from exc
+    pid = parsed.get("pid") if isinstance(parsed, dict) else None
+    # bool is a subclass of int; a JSON true is not a pid.
+    if not isinstance(parsed, dict) or isinstance(pid, bool) or not isinstance(pid, int):
+        raise VerifyError(f"Run record {path} is corrupt. {advice}")
+    return parsed
+
+
+def starttime_from_stat(text: str) -> int | None:
+    """Field 22 (starttime) of a ``/proc/<pid>/stat`` line.
+
+    ``comm`` sits in parentheses and may contain spaces and more parentheses,
+    so indexing starts after the final ``)``. starttime is then the 20th field.
+    """
+    end = text.rfind(")")
+    if end < 0:
+        return None
+    fields = text[end + 1 :].split()
+    if len(fields) < 20:
+        return None
+    try:
+        return int(fields[19])
+    except ValueError:
+        return None
+
+
+def proc_starttime(pid: int) -> int | None:
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    return starttime_from_stat(text)
+
+
+def proc_cmdline(pid: int) -> str | None:
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return None
+    return raw.replace(b"\x00", b" ").decode(errors="replace")
+
+
+def cmdline_is_streamlit(cmdline: str) -> bool:
+    return "streamlit" in cmdline.lower()
+
+
+def process_identity(pid: int, record: dict) -> str:
+    """``match``, ``mismatch``, or ``unknown``.
+
+    ``unknown`` means the record has no starttime, or ``/proc`` could not be
+    read. Callers must not kill a pid they could not verify.
+    """
+    recorded = record.get("starttime")
+    if isinstance(recorded, bool) or not isinstance(recorded, int):
+        return "unknown"
+    current = proc_starttime(pid)
+    if current is None:
+        return "unknown"
+    if current != recorded:
+        return "mismatch"
+    cmdline = proc_cmdline(pid)
+    if cmdline is None:
+        return "unknown"
+    if not cmdline_is_streamlit(cmdline):
+        return "mismatch"
+    return "match"
 
 
 def pid_alive(pid: int) -> bool:
@@ -148,6 +227,12 @@ def doctor(root: Path, port: int) -> dict:
     pid = int(record["pid"])
     if not pid_alive(pid):
         raise VerifyError(f"Recorded pid {pid} is not running. Run launch again.")
+    # Same identity check as cleanup: a reused pid number is not this launch.
+    # Missing starttime or an unreadable /proc stays on the pid-alive result.
+    if process_identity(pid, record) == "mismatch":
+        raise VerifyError(
+            f"Recorded pid {pid} is not the process launch started. Run launch again."
+        )
     owner = listener_pid(port)
     if owner != pid:
         raise VerifyError(
@@ -256,14 +341,21 @@ def launch(root: Path, port: int) -> None:
         start_new_session=True,
     )
     record = {"pid": process.pid, "port": port, "log": str(log_path)}
+    starttime = proc_starttime(process.pid)
+    if starttime is not None:
+        record["starttime"] = starttime
     path.write_text(json.dumps(record))
     try:
         wait_until_usable(port)
-    except Exception:
+    except BaseException as exc:
+        # KeyboardInterrupt and a signal handler's exception are BaseException,
+        # so an interrupted launch must not leave the child running.
         stop_process(process.pid)
         path.unlink(missing_ok=True)
-        tail = log_path.read_text(errors="replace")[-2000:]
-        raise VerifyError(f"Launch did not become usable.\n{tail}")
+        if isinstance(exc, Exception):
+            tail = log_path.read_text(errors="replace")[-2000:]
+            raise VerifyError(f"Launch did not become usable.\n{tail}") from exc
+        raise
     print(f"ready http://127.0.0.1:{port} pid={process.pid}")
 
 
@@ -289,14 +381,22 @@ def cleanup(root: Path, port: int) -> None:
     if not path.is_file():
         print(f"cleanup nothing-to-stop port={port}")
         return
-    record = json.loads(path.read_text())
-    pid = int(record.get("pid") or 0)
+    record = load_run_record(path)
+    pid = int(record["pid"])
     owner = listener_pid(port)
     if owner is not None and owner != pid:
         raise VerifyError(
             f"Port {port} is owned by pid {owner}, not recorded pid {pid}. "
             "Cleanup will not kill it."
         )
+    # The port is free. A recycled pid, a record from before starttime was
+    # stored, or an unreadable /proc must not be signalled.
+    if owner is None and not (
+        pid_alive(pid) and process_identity(pid, record) == "match"
+    ):
+        path.unlink(missing_ok=True)
+        print(f"cleanup nothing-to-stop port={port}")
+        return
     if pid:
         stop_process(pid)
     path.unlink(missing_ok=True)

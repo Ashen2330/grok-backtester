@@ -23,7 +23,7 @@ pip install playwright
 python .cursor/skills/verify-grok-backtester/scripts/verify.py launch
 ```
 
-That starts `streamlit run app.py` on `127.0.0.1:8765` with headless mode, usage stats off, and file watching off. Pass `--port` to use another port. The command waits until `/_stcore/health` returns `ok`, the log contains `You can now view your Streamlit app`, and a browser can see the heading `What do you want to test?` plus the `T-RSI2b` button. It then prints `ready http://127.0.0.1:8765 pid=<pid>` and leaves the server up. If the page never becomes usable, launch kills the process it started and exits non-zero.
+That starts `streamlit run app.py` on `127.0.0.1:8765` with headless mode, usage stats off, and file watching off. Pass `--port` to use another port. The command waits until `/_stcore/health` returns `ok`, the log contains `You can now view your Streamlit app`, and a browser can see the heading `What do you want to test?` plus the `T-RSI2b` button. It then prints `ready http://127.0.0.1:8765 pid=<pid>` and leaves the server up. The run file records that process's start time from `/proc/<pid>/stat`. If the page never becomes usable, or launch is interrupted, launch kills the process it started, deletes the run file, and exits non-zero.
 
 No seed data and no migration. The default ticker `0050.TW` is set by the app. A `.streamlit/secrets.toml` is not required and must not be created for this path.
 
@@ -33,7 +33,7 @@ No seed data and no migration. The default ticker `0050.TW` is set by the app. A
 python .cursor/skills/verify-grok-backtester/scripts/verify.py doctor
 ```
 
-Doctor is read-only. It passes only when the pid in `.verify-evidence/runs/8765.json` is alive, `/proc/net/tcp` shows that same pid listening on `127.0.0.1` and the port, `/_stcore/health` is exactly `ok`, and the log contains the Streamlit ready line. It prints `doctor ok http://127.0.0.1:8765 pid=<pid>`. If the port belongs to any other pid, doctor refuses. Run doctor again after a failed drive before the next attempt. A wedged page on a healthy process is fixed by cleanup and a new launch, not by clicking further.
+Doctor is read-only. It passes only when the pid in `.verify-evidence/runs/8765.json` is alive and is still the process launch started (its start time matches the run file and its command line contains `streamlit`, when both are available), `/proc/net/tcp` shows that same pid listening on `127.0.0.1` and the port, `/_stcore/health` is exactly `ok`, and the log contains the Streamlit ready line. It prints `doctor ok http://127.0.0.1:8765 pid=<pid>`. If the port belongs to any other pid, doctor refuses. A corrupt run file exits with `verify:` on stderr instead of a traceback. Run doctor again after a failed drive before the next attempt. A wedged page on a healthy process is fixed by cleanup and a new launch, not by clicking further.
 
 ## Drive
 
@@ -83,7 +83,7 @@ A passing drive shows a real run, not only a final screenshot: the idle prompt i
 python .cursor/skills/verify-grok-backtester/scripts/verify.py cleanup
 ```
 
-Cleanup sends SIGTERM, then SIGKILL, to the process group of the pid in the port's run file, and deletes that json file. It does not delete `.verify-evidence/builtin-rsi2b/` or the server log. It does not kill by the name `streamlit`. If the port's listener is a different pid, it exits with an error and kills nothing. After a failed launch or drive, run cleanup before retrying so the port is not left occupied. Then confirm the evidence directory is still there.
+Cleanup deletes the port's run file. When the port is free, it sends SIGTERM, then SIGKILL, to that pid's process group only if the pid is still the process launch started: it is alive, its `/proc/<pid>/stat` start time matches the run file, and its command line contains `streamlit`. A reused pid, a run file with no start time, or an unreadable `/proc` is left alone; cleanup prints `nothing-to-stop` and only deletes the run file. When the recorded pid is the listener, cleanup stops that process group. It does not delete `.verify-evidence/builtin-rsi2b/` or the server log. It does not kill by searching for the name `streamlit`. If the port's listener is a different pid, it exits with an error and kills nothing. A corrupt run file exits with `verify:` on stderr instead of a traceback. After a failed launch or drive, run cleanup before retrying so the port is not left occupied. Then confirm the evidence directory is still there.
 
 ## Helpers
 
